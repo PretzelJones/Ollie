@@ -1,0 +1,23 @@
+# HTTPS front door for the meals app. The certificate comes from acme.sh (Let's Encrypt, DuckDNS DNS challenge), so
+# Caddy never needs to reach the internet for certs and nothing is opened on the router.
+{
+	auto_https disable_certs
+	admin localhost:2019
+}
+
+meals.pattywagon.duckdns.org {
+	tls /etc/caddy/certs/fullchain.pem /etc/caddy/certs/key.pem
+	encode gzip
+	request_body {
+		max_size 20MB
+	}
+	reverse_proxy 127.0.0.1:8430 {
+		# the app trusts home-network addresses; this is the only place it learns the real one
+		header_up X-Real-IP {remote_host}
+	}
+}
+
+# Old addresses go to the real one (phones need the https name for the camera, mic and offline support).
+http://meals.pattywagon.duckdns.org, http://meals.pattywagon.lan, http://192.168.2.11 {
+	redir https://meals.pattywagon.duckdns.org{uri} permanent
+}

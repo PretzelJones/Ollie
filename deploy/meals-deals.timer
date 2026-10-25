@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily check for new store ads
+
+[Timer]
+OnCalendar=*-*-* 06:40:00
+RandomizedDelaySec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,6 @@
+[Unit]
+Description=Renew the meals HTTPS certificate if it is due (acme.sh, DuckDNS DNS challenge)
+
+[Service]
+Type=oneshot
+ExecStart=/root/.acme.sh/acme.sh --cron --home /root/.acme.sh

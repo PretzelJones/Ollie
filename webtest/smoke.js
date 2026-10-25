@@ -1,0 +1,285 @@
+// Loads the real web app in jsdom against a real local server (fake vision) and clicks through the screens.
+require("fake-indexeddb/auto");
+const { JSDOM } = require("jsdom");
+const BASE = process.env.BASE, TOKEN = process.env.TOKEN;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const api = (p, o = {}) => fetch(BASE + "/v1" + p, { ...o, headers: { Authorization: "Bearer " + TOKEN, ...(o.headers || {}) } }).then(r => r.json());
+let failed = 0;
+const check = (ok, msg) => { console.log((ok ? "ok   " : "FAIL ") + msg); if (!ok) failed++; };
+const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
+
+(async () => {
+  // seed: one reviewable batch through the real API
+  const b = await api("/batches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ location: "pantry" }) });
+  const fd = new FormData();
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==", "base64");
+  fd.append("photo", new Blob([png], { type: "image/png" }), "p.png");
+  await api(`/batches/${b.id}/photos`, { method: "POST", body: fd });
+  await api(`/batches/${b.id}/process`, { method: "POST" });
+  await sleep(800);
+
+  const dom = await JSDOM.fromURL(BASE + "/", {
+    runScripts: "dangerously", resources: "usable", pretendToBeVisual: true,
+    beforeParse(w) {
+      w.fetch = (u, o) => fetch(new URL(u, BASE).href, o);
+      w.indexedDB = indexedDB; w.IDBKeyRange = IDBKeyRange;
+      w.localStorage.setItem("token", JSON.stringify(TOKEN));
+      w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+      w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+      w.confirm = () => true; w.prompt = () => "tomatoes"; w.scrollTo = () => {};
+      w.URL.createObjectURL = () => "blob:x"; w.URL.revokeObjectURL = () => {};
+    },
+  });
+  const w = dom.window, $ = s => w.document.querySelector(s), view = () => $("#view").textContent;
+  const click = el => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  const tab = n => click($(`#tabs button[data-tab="${n}"]`));
+  await sleep(1200);
+
+  check(/Add to the pantry/.test(view()) && !bad(view()), "capture screen renders cleanly");
+  click([...w.document.querySelectorAll(".chip")].find(c => c.textContent === "Receipt")); await sleep(300);
+  check(/receipt/i.test(view()) && !bad(view()), "receipt mode renders cleanly (no 'null')");
+  click([...w.document.querySelectorAll(".chip")].find(c => c.textContent === "Shelf photos")); await sleep(300);
+
+  // photo counter and the block when a batch is full (the test server allows 3 per batch)
+  check(/0 of 3/.test($("#photocount")?.textContent || "") && !$("#cam").disabled, "capture shows a photo counter and the camera is on");
+  const zlib = require("zlib");
+  const png1 = c => { const chunk = (t, d) => { const b = Buffer.concat([Buffer.from(t), d]); const o = Buffer.alloc(4); o.writeUInt32BE(zlib.crc32(b)); const l = Buffer.alloc(4); l.writeUInt32BE(d.length); return Buffer.concat([l, b, o]); };
+    const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(1, 0); ihdr.writeUInt32BE(1, 4); ihdr[8] = 8; ihdr[9] = 2;
+    return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(Buffer.from([0, c, 90, 40]))), chunk("IEND", Buffer.alloc(0))]); };
+  const fb = await api("/batches", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ location: "fridge" }) });
+  for (const c of [10, 80, 160]) { const f = new FormData(); f.append("photo", new Blob([png1(c)], { type: "image/png" }), "p.png"); await api(`/batches/${fb.id}/photos`, { method: "POST", body: f }); }
+  w.localStorage.setItem("openBatches", JSON.stringify({ "shelf:fridge": fb.id }));
+  click([...w.document.querySelectorAll(".chip")].find(c => c.textContent === "Fridge")); await sleep(600);
+  check(/3 of 3/.test($("#photocount").textContent) && /full/i.test($("#photocount").textContent) && $("#cam").disabled, "full batch: counter says full and the camera is blocked");
+  click([...w.document.querySelectorAll(".chip")].find(c => c.textContent === "Pantry")); await sleep(600);
+  check(/0 of 3/.test($("#photocount").textContent) && !$("#cam").disabled, "another shelf has its own count and is not blocked");
+  w.localStorage.removeItem("openBatches");
+
+  tab("review"); await sleep(1500);
+  const rows = w.document.querySelectorAll("#view .card .item");
+  check(rows.length >= 3 && !bad(view()), `review screen shows ${rows.length} items, no placeholder text`);
+  check(!!$("#view .card button.primary"), "review screen has the save button");
+  const first = rows[0].querySelector('input[type=text]'); first.value = "Edited name";
+  first.dispatchEvent(new w.Event("change", { bubbles: true })); await sleep(400);
+  click([...w.document.querySelectorAll("#view button")].find(x => /add something/i.test(x.textContent))); await sleep(600);
+  check(w.document.querySelectorAll("#view .card .item").length === rows.length + 1, "'add something we missed' adds a row");
+  click($("#view .card button.primary")); await sleep(1200);
+  check(/Nothing waiting/.test(view()), "after saving, the review list is empty");
+
+  tab("pantry"); await sleep(1200);
+  const prow = w.document.querySelectorAll("#view .card .item");
+  check(prow.length >= 4 && !bad(view()), `pantry lists ${prow.length} saved items cleanly`);
+  check(/Edited name/.test(view()) && /tomatoes/.test(view()), "edited and added names were saved");
+  // typing in the search box keeps the same box (so the keyboard stays up) and filters the list under it
+  const sbox = $('#view input[type=search]');
+  sbox.focus(); sbox.value = "tomato"; sbox.dispatchEvent(new w.Event("input", { bubbles: true })); await sleep(900);
+  check($('#view input[type=search]') === sbox && w.document.activeElement === sbox, "searching keeps the same box with focus");
+  const found = w.document.querySelectorAll("#view .card .item").length;
+  check(found >= 1 && found < prow.length, `and filters the list (${found} of ${prow.length})`);
+  check(!$("#view .search-clear").hidden, "the search box shows a clear button while it has text");
+  click($("#view .search-clear")); await sleep(900);
+  check(sbox.value === "" && $("#view .search-clear").hidden && w.document.activeElement === sbox, "the clear button empties the box and keeps the keyboard");
+  check(w.document.querySelectorAll("#view .card .item").length === prow.length && $('#view input[type=search]') === sbox, "clearing it brings everything back");
+  const prow2 = w.document.querySelectorAll("#view .card .item");
+  // removing asks first, goes to the trash, and Restore brings it back
+  let asked = ""; w.confirm = m => { asked = m; return false; };
+  const victim = prow2[0].querySelector(".name").firstChild.textContent;
+  click(prow2[0]); await sleep(300);
+  click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "Remove")); await sleep(500);
+  check(/Remove/.test(asked) && /trash/.test(asked), "Remove asks first and says it goes to the trash");
+  check((await api("/items")).items.some(i => i.name === victim), "saying no keeps it in the pantry");
+  w.confirm = () => true;
+  click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "Remove")); await sleep(1000);
+  check(!(await api("/items")).items.some(i => i.name === victim), "saying yes removes it");
+  click($('#view .icon-btn[aria-label^="Trash"]')); await sleep(800);
+  check(/Trash/.test($("#sheet").textContent) && $("#sheet").textContent.includes(victim), "the trash lists it");
+  click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "Restore")); await sleep(800);
+  check((await api("/items")).items.some(i => i.name === victim), "Restore puts it back in the pantry");
+  $("#sheet").close ? $("#sheet").close() : $("#sheet").removeAttribute("open");
+  await sleep(200); tab("pantry"); await sleep(800);
+  const prow3 = w.document.querySelectorAll("#view .card .item");
+  click(prow3[0]); await sleep(300);
+  check($("#sheet").hasAttribute("open") && !bad($("#sheet").textContent) && /Edit item/.test($("#sheet").textContent), "edit sheet opens cleanly");
+  $("#sheet").removeAttribute("open");
+  click([...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Select")); await sleep(500);
+  check(w.document.querySelectorAll('#view input[type=checkbox]').length >= 5 && !bad(view()), "select mode shows checkboxes");
+  const boxes = [...w.document.querySelectorAll('#view .item input[type=checkbox]')];
+  boxes[0].checked = true; boxes[0].dispatchEvent(new w.Event("change", { bubbles: true })); await sleep(500);
+  const sel2 = [...w.document.querySelectorAll("#view select")].find(x => /Move/.test(x.textContent));
+  check(sel2 && !sel2.disabled && /Move 1/.test(sel2.textContent), "selecting an item enables the Move menu");
+  sel2.value = "counter"; sel2.dispatchEvent(new w.Event("change", { bubbles: true })); await sleep(1200);
+  check(/counter/i.test(view()) && !bad(view()), "moved item now listed under counter");
+  tab("dinner"); await sleep(1000);
+  check(/This week/.test(view()) && /Our meals \(/.test(view()) && /Family and who eats what/.test(view()) && !bad(view()), "dinner screen shows the week and the family lists");
+  click([...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Plan the week")); await sleep(2500);
+  const dayRows = [...w.document.querySelectorAll("#view .dayrow")];
+  const planned = dayRows.filter(r => !/Not planned/.test(r.textContent));
+  check(dayRows.length === 7 && planned.length === 7 && !bad(view()), `'Plan the week' plans all 7 nights (${planned.length})`);
+  const friIdx = [0, 1, 2, 3, 4, 5, 6].find(i => new Date(Date.now() + i * 864e5).getDay() === 5);      // Friday is covered by the unit tests too
+  check(/Marco's|Papa John's|Ledo's/.test(dayRows[friIdx].textContent), "Friday is takeout pizza night");
+  click(dayRows[1]); await sleep(800);
+  check($("#sheet").hasAttribute("open") && /Let AI pick/.test($("#sheet").textContent) && !bad($("#sheet").textContent), "tapping a day opens its edit sheet");
+  click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "No plan this day")); await sleep(1000);
+  check(/Not planned/.test(view()), "'No plan this day' clears it");
+  // a brand-new meal typed into a day, saved to "our meals" with ingredients
+  const dayRows2 = [...w.document.querySelectorAll("#view .dayrow, #view [data-day]")];
+  click((dayRows2.length ? dayRows2 : dayRows)[1]); await sleep(800);
+  const dsel = $("#sheet select"); dsel.value = "custom"; dsel.dispatchEvent(new w.Event("change", { bubbles: true }));
+  $("#sheet input[type=text]").value = "Zesty Test Spaghetti";
+  const kb = $("#keepmeal"); check(!!kb, "typing a new meal offers 'Add to our meals'");
+  kb.checked = true; kb.dispatchEvent(new w.Event("change", { bubbles: true }));
+  check(!$("#sheet textarea").hidden, "ticking it shows the ingredients box");
+  $("#sheet textarea").value = "spaghetti noodles\nzesty sauce";
+  click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "Save")); await sleep(1200);
+  const saved = (await api("/meals")).meals.find(m => m.name === "Zesty Test Spaghetti");
+  check(saved && saved.ingredients.join() === "spaghetti noodles,zesty sauce", "the new meal was saved to our meals with its ingredients");
+  check(/Zesty Test Spaghetti/.test(view()), "and it is planned for that day");
+  // "We made it" on today's meal takes the measured ingredient out of the pantry, and Undo puts it back
+  await api("/items", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Test Tomato Sauce", location: "pantry", qty_num: 4, qty_unit: "lb" }) });
+  await api("/meals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Sauce Night", kind: "home", ingredients: ["3 pounds tomato sauce"] }) });
+  const sm = (await api("/meals")).meals.find(m => m.name === "Sauce Night");
+  const todayStr = (await api("/plan?days=" + new Date(Date.now()).toISOString().slice(0, 10))).days[0]?.day;
+  await api(`/plan/${todayStr}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ meal_id: sm.id }) });
+  tab("pantry"); await sleep(300); tab("dinner"); await sleep(1000);
+  click([...w.document.querySelectorAll("#view .dayrow")][0]); await sleep(800);
+  const madeBtn = [...w.document.querySelectorAll("#sheet button")].find(x => /We made it/.test(x.textContent));
+  check(!!madeBtn, "today's meal offers 'We made it'");
+  click(madeBtn); await sleep(1200);
+  const sauce = () => api("/items").then(r => r.items.find(i => i.name === "Test Tomato Sauce"));
+  check((await sauce()).qty_num === 1, "tapping it takes 3 lb out of the 4 lb in the pantry");
+  click([...w.document.querySelectorAll("#view .dayrow")][0]); await sleep(800);
+  const ms = $("#sheet").textContent;
+  check(/Made/.test(ms) && /Taken out of the pantry/.test(ms) && /4 lb → 1 lb/.test(ms), "the made sheet says what was used");
+  check(!/Make it easier|Let AI pick|No plan this day/.test(ms) && !$("#sheet select"), "and drops the planning buttons and the meal picker");
+  const mb = t => [...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === t);
+  click([...w.document.querySelectorAll("#sheet .star")][3]); click(mb("Hard"));
+  $("#sheet input[type=text]").value = "Brody skipped the crusts";
+  click(mb("Done")); await sleep(1200);
+  const sauceMeal = (await api("/meals")).meals.find(m => m.name === "Sauce Night");
+  check(sauceMeal.likes === 4 && sauceMeal.effort === "hard", "Done saved 4 stars and 'hard' on the meal");
+  check((await api(`/plan?days=${todayStr}`)).days[0].plan.note === "Brody skipped the crusts" && (await sauce()).qty_num === 1, "and the note, without undoing the pantry");
+  click([...w.document.querySelectorAll("#view .dayrow")][0]); await sleep(800);
+  click(mb("Not made after all")); await sleep(1000);
+  check((await sauce()).qty_num === 4, "Undo puts it back");
+  // "Make it easier" on a day: ideas or somewhere to order from, one tap swaps it in
+  click([...w.document.querySelectorAll("#view .dayrow")][2]); await sleep(800);
+  click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "Make it easier")); await sleep(1200);
+  const es = $("#sheet");
+  const pickBtns = [...es.querySelectorAll("button.primary")];
+  check(/Something easier/.test(es.textContent) && pickBtns.length >= 1 && !bad(es.textContent), `'Make it easier' offers ${pickBtns.length} ideas`);
+  const pickedName = pickBtns[0].closest(".card").querySelector(".sugg-name").textContent;
+  click(pickBtns[0]); await sleep(1200);
+  check([...w.document.querySelectorAll("#view .dayrow")][2].textContent.includes(pickedName), `tapping one plans ${pickedName} for that day`);
+  // "How was it?" after a finished dinner
+  const nyDay = off => new Date(Date.now() + off * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const rm = (await api("/meals")).meals.find(m => m.kind === "home");
+  await api(`/plan/${nyDay(-1)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ meal_id: rm.id }) });
+  tab("pantry"); await sleep(300); tab("dinner"); await sleep(1200);
+  check(new RegExp("How was " + rm.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\?").test(view()), "the day after dinner asks 'How was it?'");
+  click([...w.document.querySelectorAll("#view .star")][3]); await sleep(1200);
+  check(!/How was /.test(view()) && (await api("/meals")).meals.find(m => m.id === rm.id).likes === 4, "tapping 4 stars saves the rating and hides the question");
+  const ask = [...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Give me ideas");
+  click(ask); await sleep(1500);
+  const first3 = [...w.document.querySelectorAll("#view .card")].filter(c => /We're making this|We're ordering this/.test(c.textContent) && !/Tonight/.test(c.textContent)).map(c => c.querySelector(".sugg-name").textContent);
+  check(first3.length === 3 && !bad(view()), `dinner shows 3 ideas: ${first3.join(", ")}`);
+  click([...w.document.querySelectorAll("#view .chip")].find(x => /different/.test(x.textContent))); await sleep(1500);
+  const second3 = [...w.document.querySelectorAll("#view .card")].filter(c => /We're making this|We're ordering this/.test(c.textContent) && !/Tonight/.test(c.textContent)).map(c => c.querySelector(".sugg-name").textContent);
+  check(second3.length === 3 && !second3.some(n => first3.includes(n)), "'something different' gives new ideas");
+  const ideaCards = [...w.document.querySelectorAll("#view .card")].filter(c => /We're making this|We're ordering this/.test(c.textContent) && !/Tonight/.test(c.textContent));
+  click(ideaCards[0].querySelector("button.primary")); await sleep(1200);
+  check(!/Something different/.test(view()) && /Give me ideas/.test(view()), "'we're making this' clears the ideas");
+  await sleep(500);
+  check($("#sheet").hasAttribute("open") && /Use up anything/.test($("#sheet").textContent) && !bad($("#sheet").textContent), "a 'use up anything?' sheet opens");
+  const inSheet = [...w.document.querySelectorAll('#sheet input[type=checkbox]')];
+  check(inSheet.length >= 3, `sheet lists pantry items to pick from (${inSheet.length})`);
+  const before = (await api("/items")).items.length;
+  inSheet[0].checked = true;
+  click([...w.document.querySelectorAll("#sheet button")].find(x => /Update pantry/.test(x.textContent))); await sleep(1000);
+  const after = (await api("/items")).items.length;
+  check(after === before - 1, `ticking one item and saving removes it (${before} -> ${after})`);
+
+  tab("board"); await sleep(800);
+  check(w.document.body.dataset.view === "board", "each tab sets its own theme");
+  check(/What we need/.test(view()) && /Nothing needed/.test(view()) && !bad(view()), "board screen renders empty");
+  const need = $("#view input[type=text]"); need.value = "diapers";
+  check(/Who's this\? Tap to choose/.test(view()), "a phone with no name shows 'Who's this?'");
+  click([...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Add")); await sleep(800);
+  check($("#sheet").hasAttribute("open") && /Who's this\?/.test($("#sheet").textContent) && !bad($("#sheet").textContent), "first post asks who you are, once");
+  check(["Sean", "Elizabeth", "Brody", "Emma", "Keegan"].every(n => $("#sheet").textContent.includes(n)), "the sheet offers the family's names");
+  click([...w.document.querySelectorAll("#sheet .chip")].find(x => x.textContent === "Elizabeth")); await sleep(1200);
+  check(/diapers/.test(view()) && /Elizabeth/.test(view()) && $("#board-badge").textContent === "1", "the post carries the chosen name, badge 1");
+  check(/Posting as Elizabeth/.test(view()) && /Elizabeth/.test(w.document.cookie), "the name is remembered (storage and cookie)");
+  $("#view input[type=text]").value = "paper towels";
+  click([...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Add")); await sleep(800);
+  check(!$("#sheet").hasAttribute("open") && /paper towels/.test(view()), "the second post doesn't ask again");
+  click([...w.document.querySelectorAll("#view button")].find(x => /Posting as Elizabeth/.test(x.textContent))); await sleep(800);
+  click([...w.document.querySelectorAll("#sheet .chip")].find(x => x.textContent === "Sean")); await sleep(800);
+  check(/Posting as Sean/.test(view()), "tapping 'Posting as' switches the name");
+  for (let n = 0; n < 2; n++) { const nb = $("#view .card input[type=checkbox]"); nb.checked = true; nb.dispatchEvent(new w.Event("change", { bubbles: true })); await sleep(900); }
+  check(/Got it \(2\)/.test(view()) && $("#board-badge").hidden, "ticking them off moves them to 'Got it'");
+
+  tab("chat"); await sleep(800);
+  check(/Ask Ollie/.test(view()) && !bad(view()), "chat screen renders, titled with the assistant's name");
+  check(/Posting as Sean/.test(view()), "chat already knows the name picked on the Board");
+  $("#view textarea").value = "we're out of milk";
+  click([...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Send")); await sleep(1500);
+  check(/we're out of milk/.test(view()) && /put that on the board/.test(view()) && !bad(view()), "chat shows the question and the answer");
+  check(/Ollie · /.test(view()), "the AI's replies are labelled Ollie");
+  check(!$("#sheet").hasAttribute("open") && /Sean · /.test(view()), "chat didn't ask again, and tagged the message 'Sean'");
+  const act = [...w.document.querySelectorAll("#view .acts button")].find(x => /Add to the board: milk/.test(x.textContent));
+  check(!!act, "the answer offers an 'add to the board' button");
+  click(act); await sleep(1200);
+  check((await api("/board")).open.some(i => i.text === "milk") && !w.document.querySelector("#view .acts"), "tapping it adds milk to the board and the buttons go away");
+  const msgCount = w.document.querySelectorAll("#view .msg").length;
+  click(w.document.querySelector("#view .msg.me")); await sleep(300);
+  const del = w.document.querySelector("#view button.msgdel");
+  check(!!del, "tapping a message shows Delete");
+  click(del); await sleep(1000);
+  check(w.document.querySelectorAll("#view .msg").length === msgCount - 1 && !/we're out of milk/.test(view()), "Delete removes just that message");
+
+  tab("list"); await sleep(1000);
+  const listText = view();
+  check(/Shopping list/.test(listText) && /Dairy & eggs/.test(listText) && /from the board/.test(listText) && !bad(listText), "list shows board items grouped by aisle");
+  const li = $("#view input[type=text]"); li.value = "bananas";
+  click([...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Add")); await sleep(1000);
+  check(/Produce/.test(view()) && /bananas/.test(view()), "adding 'bananas' files it under Produce");
+  // weekly regulars: add one, it lands on the list tagged weekly; remove it again
+  const regs = $("#view details"); check(!!regs && /Weekly regulars/.test(regs.textContent), "list has a 'Weekly regulars' card");
+  const rin = [...w.document.querySelectorAll("#view details input[type=text]")].pop(); rin.value = "Coke Zero";
+  click([...w.document.querySelectorAll("#view details button")].find(x => x.textContent === "Add")); await sleep(1200);
+  check(/Coke Zero/.test(view()) && /weekly/.test(view()) && /Weekly regulars \(1\)/.test(view()), "a new regular goes on this week's list");
+  click([...w.document.querySelectorAll("#view details button")].find(x => /Stop buying weekly/.test(x.getAttribute("aria-label") || ""))); await sleep(1000);
+  check(/Weekly regulars \(0\)/.test(view()), "a regular can be removed");
+  // photo button: the AI names things, the user ticks, then they land on the list
+  check(!!$("label.photo-btn") && !!$("#listcam"), "list has a photo button next to Add");
+  const realFetch = w.fetch;
+  w.fetch = (u, o) => /list\/photo/.test(String(u)) ? Promise.resolve({ ok: true, status: 200, json: async () => ({ items: [{ name: "dish soap", note: "" }, { name: "odd thing", note: "label unreadable" }] }) }) : realFetch(u, o);
+  w.shrink = async f => f;                              // jsdom has no image support
+  w.photoToList([new w.File([png], "p.png", { type: "image/png" })], null); await sleep(800);
+  const ps = $("#sheet");
+  const pnames = [...ps.querySelectorAll("input[type=text]")].map(x => x.value);
+  check(pnames.includes("dish soap") && pnames.includes("odd thing"), "photo sheet lists what the AI saw");
+  const pcb = [...ps.querySelectorAll("input[type=checkbox]")];
+  check(pcb[0].checked && !pcb[1].checked, "sure items are ticked, unsure ones are not");
+  click([...ps.querySelectorAll("button")].find(x => /^Add 1 to the list/.test(x.textContent))); await sleep(1000);
+  w.fetch = realFetch;
+  check(/dish soap/.test(view()) && !/odd thing/.test(view()), "ticked item from the photo is on the list");
+  for (let n = 0; n < 10; n++) {                       // the list redraws after each tick, so find the next box each time
+    const cb = [...w.document.querySelectorAll("#view .rowx input[type=checkbox]")].find(x => !x.checked);
+    if (!cb) break;
+    cb.checked = true; cb.dispatchEvent(new w.Event("change", { bubbles: true })); await sleep(600);
+  }
+  await sleep(600);
+  check(/In the cart/.test(view()) && /Everything's in the cart/.test(view()), "ticking everything moves it to the cart");
+  check((await api("/board")).open.length === 0, "ticking in the store ticks the board too");
+  click([...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Done shopping")); await sleep(500);
+  check($("#sheet").hasAttribute("open") && /Put it away/.test($("#sheet").textContent) && !bad($("#sheet").textContent), "'done shopping' asks what to put away");
+  const pBefore = (await api("/items")).items.length;
+  click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "Save")); await sleep(1000);
+  const pAfter = (await api("/items")).items.length;
+  check(pAfter > pBefore && /Nothing on the list/.test(view()), `finishing the trip adds food to the pantry (${pBefore} -> ${pAfter}) and empties the list`);
+  const boardHtml = await fetch(BASE + "/board").then(r => r.text());
+  check(/board\.js/.test(boardHtml) && /kiosk/.test(boardHtml), "the tablet page is served with its script");
+  console.log(failed ? `\n${failed} FAILED` : "\nall web checks passed");
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.error("ERROR", e); process.exit(2); });

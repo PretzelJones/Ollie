@@ -1,0 +1,17 @@
+{
+  "name": "webtest",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "fake-indexeddb": "^6.2.6",
+    "jsdom": "^24.1.3",
+    "playwright": "^1.49.0"
+  }
+}

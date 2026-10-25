@@ -1,0 +1,21 @@
+[Unit]
+Description=Family Meal Helper (API and web app)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=meals
+Group=meals
+WorkingDirectory=/opt/meals
+EnvironmentFile=/etc/meals.env
+ExecStart=/opt/meals/.venv/bin/python -m app.serve
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/meals
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=Family Meal Helper: database backup and old-photo cleanup
+
+[Service]
+Type=oneshot
+User=meals
+Group=meals
+WorkingDirectory=/opt/meals
+EnvironmentFile=/etc/meals.env
+ExecStart=/bin/sh -c '/opt/meals/.venv/bin/python -m app.maintenance backup /var/lib/meals/backups/meals-$(date +%%Y%%m%%d).sqlite && /opt/meals/.venv/bin/python -m app.maintenance prune && find /var/lib/meals/backups -name "meals-*.sqlite" -mtime +7 -delete'
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/meals

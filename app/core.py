@@ -1,0 +1,918 @@
+"""Pantry logic in plain code. The HTTP API (and later the MCP server) only call these functions."""
+from __future__ import annotations
+
+import json
+import re
+import sqlite3
+from datetime import date, datetime, timedelta, timezone
+from fractions import Fraction
+from zoneinfo import ZoneInfo
+
+from . import sections
+from .config import KINDS, LOCATIONS
+
+
+class PantryError(ValueError):
+    """A request the caller got wrong (bad location, wrong batch state, ...)."""
+
+
+def now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ago(seconds: int) -> str:
+    return datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def normalize_key(name: str) -> str:
+    """Lower-case, letters and digits only, light singularisation, so 'Eggs' and 'egg' match."""
+    words = re.sub(r"[^a-z0-9 ]+", " ", name.lower()).split()
+    if not words:
+        return ""
+    last = words[-1]
+    if last.endswith("ies") and len(last) > 4:
+        last = last[:-3] + "y"
+    elif last.endswith("s") and not last.endswith("ss") and len(last) > 3:
+        last = last[:-1]
+    words[-1] = last
+    return " ".join(words)
+
+
+def _check_location(location: str) -> str:
+    location = (location or "").strip().lower()
+    if location not in LOCATIONS:
+        raise PantryError(f"location must be one of {', '.join(LOCATIONS)}")
+    return location
+
+
+def _clean_name(name: str) -> str:
+    name = " ".join((name or "").split())
+    if not name:
+        raise PantryError("name is required")
+    return name[:120]
+
+
+def _note(v):
+    """Quantity notes are one short phrase; cut anything longer at a word boundary."""
+    v = " ".join(str(v).split()) if v else None
+    if v and len(v) > 60:
+        v = v[:60].rsplit(" ", 1)[0]
+    return v or None
+
+
+def row(r: sqlite3.Row | None) -> dict | None:
+    return dict(r) if r is not None else None
+
+
+# ---------------------------------------------------------------- items
+
+def list_items(conn, *, location: str | None = None, q: str | None = None, limit: int = 500) -> list[dict]:
+    sql, args = "SELECT * FROM items WHERE status='active'", []
+    if location:
+        sql += " AND location=?"
+        args.append(_check_location(location))
+    if q:
+        sql += " AND key LIKE ?"
+        args.append(f"%{normalize_key(q) or q.lower()}%")
+    sql += " ORDER BY location, name COLLATE NOCASE LIMIT ?"
+    args.append(max(1, min(limit, 2000)))
+    return [dict(r) for r in conn.execute(sql, args)]
+
+
+def get_item(conn, item_id: int) -> dict | None:
+    return row(conn.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone())
+
+
+def add_item(conn, *, name: str, location: str, qty_num: float | None = None, qty_unit: str | None = None,
+             qty_note: str | None = None, category: str | None = None, use_by: str | None = None,
+             purchased_at: str | None = None, confidence: float = 1.0, source: str = "manual") -> dict:
+    name = _clean_name(name)
+    location = _check_location(location)
+    ts = now()
+    cur = conn.execute(
+        "INSERT INTO items(name,key,category,qty_num,qty_unit,qty_note,location,purchased_at,use_by,confidence,"
+        "source,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'active',?,?)",
+        (name, normalize_key(name), category, qty_num, qty_unit, _note(qty_note), location, purchased_at, use_by,
+         confidence, source, ts, ts))
+    return get_item(conn, cur.lastrowid)
+
+
+_ITEM_FIELDS = ("name", "category", "qty_num", "qty_unit", "qty_note", "location", "purchased_at", "use_by", "confidence")
+
+
+def update_item(conn, item_id: int, **fields) -> dict | None:
+    item = get_item(conn, item_id)
+    if item is None or item["status"] != "active":
+        return None
+    sets, args = [], []
+    for k, v in fields.items():
+        if k not in _ITEM_FIELDS:
+            continue
+        if k == "name":
+            v = _clean_name(v)
+            sets.append("key=?")
+            args.append(normalize_key(v))
+        if k == "location":
+            v = _check_location(v)
+        if k == "qty_note":
+            v = _note(v)
+        sets.append(f"{k}=?")
+        args.append(v)
+    if sets:
+        sets.append("updated_at=?")
+        args.append(now())
+        conn.execute(f"UPDATE items SET {', '.join(sets)} WHERE id=?", (*args, item_id))
+    return get_item(conn, item_id)
+
+
+def remove_item(conn, item_id: int, *, used: bool = False) -> bool:
+    """Items are never deleted outright: they leave the active list but stay as history."""
+    cur = conn.execute("UPDATE items SET status=?, updated_at=? WHERE id=? AND status='active'",
+                       ("used" if used else "removed", now(), item_id))
+    return cur.rowcount > 0
+
+
+TRASH_DAYS = 60
+
+
+def trash_items(conn, *, limit: int = 200) -> list[dict]:
+    """Removed and used-up pantry items from the last two months, newest first (the garbage can)."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=TRASH_DAYS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return [dict(r) for r in conn.execute(
+        "SELECT * FROM items WHERE status IN ('removed','used') AND updated_at>=? ORDER BY updated_at DESC, id DESC LIMIT ?",
+        (cutoff, max(1, min(limit, 500))))]
+
+
+def restore_item(conn, item_id: int) -> dict | None:
+    """Take an item out of the garbage can and put it back in the pantry where it was."""
+    cur = conn.execute("UPDATE items SET status='active', updated_at=? WHERE id=? AND status IN ('removed','used')", (now(), item_id))
+    return get_item(conn, item_id) if cur.rowcount else None
+
+
+def bulk_update(conn, ids: list[int], *, location: str | None = None, action: str = "move") -> int:
+    """Move, remove or mark used several items at once. Returns how many active items changed."""
+    ids = [int(i) for i in ids][:500]
+    if not ids:
+        return 0
+    if action not in ("move", "remove", "used"):
+        raise PantryError("action must be move, remove or used")
+    marks = ",".join("?" * len(ids))
+    if action == "move":
+        location = _check_location(location or "")
+        cur = conn.execute(f"UPDATE items SET location=?, updated_at=? WHERE status='active' AND id IN ({marks})",
+                           (location, now(), *ids))
+    else:
+        cur = conn.execute(f"UPDATE items SET status=?, updated_at=? WHERE status='active' AND id IN ({marks})",
+                           ("used" if action == "used" else "removed", now(), *ids))
+    return cur.rowcount
+
+
+_QTY_UNITS = {"lb", "pound", "oz", "ounce", "cup", "can", "jar", "package", "pkg", "box", "bag", "bottle", "tbsp", "tsp",
+              "tablespoon", "teaspoon", "clove", "stick", "loaf", "dozen", "gallon", "quart", "pint", "of", "a", "an"}
+_PASTA = {"spaghetti", "penne", "rotini", "macaroni", "shell", "ziti", "lasagna", "linguine", "fettuccine", "noodle", "pasta"}
+# Things the family calls by different names: an ingredient that is exactly one of these matches an item holding any of them.
+_SAME = [
+    {"spaghetti sauce", "pasta sauce", "marinara", "marinara sauce", "red sauce", "tomato sauce", "ragu", "prego"},
+    {"garlic bread", "garlic toast", "texas toast"},
+    {"pasta", "noodle"},                                          # a bare "pasta" is any shape
+]
+
+
+def _tokens(text: str) -> list[str]:
+    out = []
+    for w in re.sub(r"[^a-z0-9 ]+", " ", text.lower()).split():
+        if w.endswith("ies") and len(w) > 4:
+            w = w[:-3] + "y"
+        elif w.endswith(("xes", "ches", "shes", "oes")) and len(w) > 4:          # boxes, peaches, tomatoes
+            w = w[:-2]
+        elif w.endswith("s") and not w.endswith("ss") and len(w) > 3:
+            w = w[:-1]
+        out.append(w)
+    return out
+
+
+def _ingredient_options(name: str) -> list[set[str]]:
+    """The word sets an item may contain to count as this ingredient ('3 pounds spaghetti sauce' -> pasta-sauce words;
+    'spaghetti noodles' -> just 'spaghetti')."""
+    words = _tokens(name)
+    while words and (words[0] in _QTY_UNITS or re.fullmatch(r"[\d./]+", words[0])):
+        words.pop(0)
+    if len(words) > 1 and set(words) <= _PASTA:
+        words = [w for w in words if w not in ("noodle", "pasta")]
+    ws = set(words)
+    if not ws:
+        return []
+    phrase = " ".join(words)
+    for group in _SAME:
+        if phrase in group or (len(words) == 1 and words[0] in group):
+            alts = [set(_tokens(g)) for g in group]
+            if group == _SAME[2]:
+                alts = [{w} for w in _PASTA]
+            return alts
+    return [ws]
+
+
+def match_items(conn, names: list[str]) -> list[dict]:
+    """Pantry items that a meal's ingredient names refer to: every word of the name appears in the item's name (plurals,
+    quantities like '3 pounds', and names like 'spaghetti noodles' / 'pasta sauce' are understood)."""
+    items = list_items(conn, limit=2000)
+    toks = {i["id"]: set(_tokens(i["name"])) for i in items}
+    out, seen = [], set()
+    for name in names[:30]:
+        options = _ingredient_options(name)
+        for i in items:
+            if i["id"] not in seen and any(o <= toks[i["id"]] for o in options):
+                out.append(i)
+                seen.add(i["id"])
+    return out
+
+
+# ------------------------------------------------- amounts ("3 pounds spaghetti sauce" vs "4 lb in the pantry")
+
+# Weights and volumes in ounces (a rough common unit: good enough to tell 4 lb from 1 lb of sauce).
+_OZ = {"oz": 1, "ounce": 1, "floz": 1, "lb": 16, "pound": 16, "g": 0.03527, "gram": 0.03527, "kg": 35.27, "kilogram": 35.27,
+       "ml": 0.0338, "l": 33.8, "liter": 33.8, "litre": 33.8, "cup": 8, "pint": 16, "pt": 16, "quart": 32, "qt": 32,
+       "gallon": 128, "gal": 128, "tbsp": 0.5, "tablespoon": 0.5, "tsp": 0.1667, "teaspoon": 0.1667}
+_COUNT_WORDS = {"can", "jar", "box", "bag", "package", "pkg", "bottle", "loaf", "stick", "clove", "dozen", "carton", "tub"}
+
+
+def _unit_key(u: str) -> str:
+    u = re.sub(r"[^a-z ]", "", (u or "").lower()).replace(" ", "")
+    if u.endswith("s") and u not in ("oz",):
+        u = u[:-1]
+    return u
+
+
+def to_ounces(qty: float | None, unit: str | None) -> float | None:
+    """A pantry amount in ounces, or None if it's a count (jar, box, 12 eggs) we can't compare."""
+    f = _OZ.get(_unit_key(unit)) if unit else None
+    return float(qty) * f if (f and qty is not None) else None
+
+
+def split_amount(text: str) -> tuple[float | None, str]:
+    """('3 pounds spaghetti sauce') -> (48.0 ounces, 'spaghetti sauce'). Amount is None when there's none we can compare."""
+    m = re.match(r"^\s*((?:\d+\s+)?\d+/\d+|\d+(?:\.\d+)?)\s*(fl\.?\s*oz\.?|[a-zA-Z]+\.?)?\s*(?:of\s+)?(.*)$", text or "")
+    if not m:
+        return None, (text or "").strip()
+    raw, unit, rest = m.group(1), m.group(2) or "", m.group(3).strip()
+    try:
+        num = sum(float(Fraction(p)) for p in raw.split())
+    except (ValueError, ZeroDivisionError):
+        return None, text.strip()
+    uk = _unit_key(unit)
+    if uk in _OZ:
+        return num * _OZ[uk], rest or text.strip()
+    if uk in _COUNT_WORDS:
+        return None, rest or text.strip()
+    return None, " ".join(x for x in (unit.strip(), rest) if x) or text.strip()           # "2 eggs": the number is just a count
+
+
+def covered(conn, ingredient: str) -> bool:
+    """Do we have enough of this ingredient? Name match first; if the recipe gives an amount and every matching pantry item
+    has a measured amount, they must add up to it. Anything we can't compare (jars, boxes) counts as enough."""
+    hits = match_items(conn, [ingredient])
+    if not hits:
+        return False
+    need, _ = split_amount(ingredient)
+    if need is None:
+        return True
+    have = [to_ounces(i["qty_num"], i["qty_unit"]) for i in hits]
+    if any(h is None for h in have):
+        return True
+    return sum(have) >= need * 0.95
+
+
+# ----------------------------- things that go in the fridge once opened (sealed they live in the pantry)
+
+OPEN_FRIDGE_DEFAULT = ["pasta sauce"]            # also covers spaghetti sauce, marinara, tomato sauce, Ragú, Prego
+
+
+def fridge_when_opened(conn) -> list[str]:
+    r = conn.execute("SELECT value FROM app_settings WHERE key='fridge_when_opened'").fetchone()
+    try:
+        v = json.loads(r[0]) if r else OPEN_FRIDGE_DEFAULT
+    except ValueError:
+        v = OPEN_FRIDGE_DEFAULT
+    return [str(x) for x in v if str(x).strip()] if isinstance(v, list) else OPEN_FRIDGE_DEFAULT
+
+
+def set_fridge_when_opened(conn, names: list[str]) -> list[str]:
+    names = [" ".join(str(n).split())[:60] for n in names if str(n).strip()][:40]
+    conn.execute("INSERT INTO app_settings(key,value) VALUES('fridge_when_opened',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (json.dumps(names),))
+    return names
+
+
+def goes_in_fridge_when_opened(conn, item: dict) -> bool:
+    names = fridge_when_opened(conn)
+    return bool(names) and any(i["id"] == item["id"] for i in match_items(conn, names))
+
+
+def find_match(conn, name: str, location: str) -> dict | None:
+    key = normalize_key(name)
+    if not key:
+        return None
+    return row(conn.execute("SELECT * FROM items WHERE status='active' AND key=? AND location=? ORDER BY id LIMIT 1",
+                            (key, location)).fetchone())
+
+
+# ------------------------------------------------------------- batches
+
+def create_batch(conn, *, location: str, kind: str = "shelf") -> dict:
+    location = _check_location(location)
+    if kind not in KINDS:
+        raise PantryError(f"kind must be one of {', '.join(KINDS)}")
+    cur = conn.execute("INSERT INTO capture_batches(location,kind,status,created_at) VALUES(?,?, 'open', ?)",
+                       (location, kind, now()))
+    return get_batch(conn, cur.lastrowid)
+
+
+def get_batch(conn, batch_id: int) -> dict | None:
+    b = row(conn.execute("SELECT * FROM capture_batches WHERE id=?", (batch_id,)).fetchone())
+    if b is None:
+        return None
+    b["photos"] = conn.execute("SELECT COUNT(*) FROM capture_photos WHERE batch_id=?", (batch_id,)).fetchone()[0]
+    return b
+
+
+def list_batches(conn, *, status: str | None = None, limit: int = 20) -> list[dict]:
+    sql, args = "SELECT id FROM capture_batches", []
+    if status:
+        sql += " WHERE status=?"
+        args.append(status)
+    sql += " ORDER BY id DESC LIMIT ?"
+    args.append(limit)
+    return [get_batch(conn, r["id"]) for r in conn.execute(sql, args)]
+
+
+def add_photo(conn, batch_id: int, *, sha256: str, path: str, size: int) -> tuple[dict, bool]:
+    """Returns (photo row, is_new). The same bytes uploaded twice to one batch are kept once."""
+    batch = get_batch(conn, batch_id)
+    if batch is None:
+        raise PantryError("no such batch")
+    if batch["status"] != "open":
+        raise PantryError(f"batch is {batch['status']}, not open")
+    existing = conn.execute("SELECT * FROM capture_photos WHERE batch_id=? AND sha256=?", (batch_id, sha256)).fetchone()
+    if existing:
+        return dict(existing), False
+    cur = conn.execute("INSERT INTO capture_photos(batch_id,path,sha256,bytes,created_at) VALUES(?,?,?,?,?)",
+                       (batch_id, path, sha256, size, now()))
+    return dict(conn.execute("SELECT * FROM capture_photos WHERE id=?", (cur.lastrowid,)).fetchone()), True
+
+
+def photo_paths(conn, batch_id: int) -> list[str]:
+    return [r["path"] for r in conn.execute(
+        "SELECT path FROM capture_photos WHERE batch_id=? AND path IS NOT NULL ORDER BY id", (batch_id,))]
+
+
+def set_status(conn, batch_id: int, status: str, error: str | None = None) -> None:
+    conn.execute("UPDATE capture_batches SET status=?, error=? WHERE id=?", (status, error, batch_id))
+
+
+def start_processing(conn, batch_id: int) -> dict:
+    batch = get_batch(conn, batch_id)
+    if batch is None:
+        raise PantryError("no such batch")
+    if batch["status"] not in ("open", "error"):
+        raise PantryError(f"batch is {batch['status']}")
+    if batch["photos"] == 0:
+        raise PantryError("batch has no photos")
+    set_status(conn, batch_id, "processing")
+    return get_batch(conn, batch_id)
+
+
+# ------------------------------------------------------------- pending
+
+def set_pending(conn, batch_id: int, detected: list[dict]) -> list[dict]:
+    """Replace the batch's pending items with what the model found. Same name twice -> kept once (larger quantity)."""
+    batch = get_batch(conn, batch_id)
+    if batch is None:
+        raise PantryError("no such batch")
+    merged: dict[str, dict] = {}
+    for d in detected:
+        try:
+            name = _clean_name(d.get("name", ""))
+        except PantryError:
+            continue
+        if sections.is_drink(name):
+            continue                                     # drinks aren't tracked in the pantry
+        key = normalize_key(name)
+        old = merged.get(key)
+        if old is None or (d.get("qty_num") or 0) > (old.get("qty_num") or 0):
+            merged[key] = {**d, "name": name, "unsure_note": d.get("unsure_note") or (old or {}).get("unsure_note")}
+    conn.execute("DELETE FROM pending_items WHERE batch_id=?", (batch_id,))
+    for d in merged.values():
+        match = find_match(conn, d["name"], batch["location"])
+        conn.execute(
+            "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,unsure_note,merge_with_item_id)"
+            " VALUES(?,?,?,?,?,?,?,?)",
+            (batch_id, d["name"], d.get("qty_num"), d.get("qty_unit"), _note(d.get("qty_note")), batch["location"],
+             d.get("unsure_note"), match["id"] if match else None))
+    set_status(conn, batch_id, "review")
+    return list_pending(conn, batch_id)
+
+
+def list_pending(conn, batch_id: int) -> list[dict]:
+    out = []
+    for r in conn.execute(
+            "SELECT p.*, i.name AS merge_name, i.qty_num AS merge_qty_num, i.qty_unit AS merge_qty_unit "
+            "FROM pending_items p LEFT JOIN items i ON i.id=p.merge_with_item_id WHERE p.batch_id=? ORDER BY p.id",
+            (batch_id,)):
+        out.append(dict(r))
+    return out
+
+
+def _require_review(conn, batch_id: int) -> dict:
+    batch = get_batch(conn, batch_id)
+    if batch is None:
+        raise PantryError("no such batch")
+    if batch["status"] != "review":
+        raise PantryError(f"batch is {batch['status']}, not in review")
+    return batch
+
+
+def update_pending(conn, pending_id: int, **fields) -> dict | None:
+    p = conn.execute("SELECT * FROM pending_items WHERE id=?", (pending_id,)).fetchone()
+    if p is None:
+        return None
+    _require_review(conn, p["batch_id"])
+    sets, args = [], []
+    for k, v in fields.items():
+        if k not in ("name", "qty_num", "qty_unit", "qty_note", "location", "decision", "unsure_note"):
+            continue
+        if k == "name":
+            v = _clean_name(v)
+        if k == "location":
+            v = _check_location(v)
+        if k == "decision" and v not in ("keep", "delete"):
+            raise PantryError("decision must be keep or delete")
+        sets.append(f"{k}=?")
+        args.append(v)
+    if sets:
+        conn.execute(f"UPDATE pending_items SET {', '.join(sets)} WHERE id=?", (*args, pending_id))
+        cur = conn.execute("SELECT * FROM pending_items WHERE id=?", (pending_id,)).fetchone()
+        match = find_match(conn, cur["name"], cur["location"])
+        conn.execute("UPDATE pending_items SET merge_with_item_id=? WHERE id=?",
+                     (match["id"] if match else None, pending_id))
+    return next((p for p in list_pending(conn, p["batch_id"]) if p["id"] == pending_id), None)
+
+
+def add_pending(conn, batch_id: int, *, name: str, qty_num: float | None = None, qty_unit: str | None = None,
+                qty_note: str | None = None, location: str | None = None) -> dict:
+    batch = _require_review(conn, batch_id)
+    name = _clean_name(name)
+    location = _check_location(location or batch["location"])
+    match = find_match(conn, name, location)
+    cur = conn.execute(
+        "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,merge_with_item_id) VALUES(?,?,?,?,?,?,?)",
+        (batch_id, name, qty_num, qty_unit, qty_note, location, match["id"] if match else None))
+    return next(p for p in list_pending(conn, batch_id) if p["id"] == cur.lastrowid)
+
+
+def confirm_batch(conn, batch_id: int) -> dict:
+    """Move the kept pending items into the pantry. An item already on the shelf is updated, not doubled."""
+    batch = _require_review(conn, batch_id)
+    source = "receipt" if batch["kind"] == "receipt" else "photo"
+    added = updated = skipped = 0
+    conn.execute("BEGIN")
+    try:
+        for p in list_pending(conn, batch_id):
+            if p["decision"] != "keep":
+                skipped += 1
+                continue
+            existing = find_match(conn, p["name"], p["location"])
+            if existing:
+                fields = {}
+                if p["qty_num"] is not None:
+                    # a receipt adds to what is there; a shelf photo is a recount
+                    fields["qty_num"] = (existing["qty_num"] or 0) + p["qty_num"] if source == "receipt" else p["qty_num"]
+                    fields["qty_unit"] = p["qty_unit"] or existing["qty_unit"]
+                if p["qty_note"]:
+                    fields["qty_note"] = p["qty_note"]
+                if source == "receipt":
+                    fields["purchased_at"] = now()[:10]
+                update_item(conn, existing["id"], **fields)
+                updated += 1
+            else:
+                add_item(conn, name=p["name"], location=p["location"], qty_num=p["qty_num"], qty_unit=p["qty_unit"],
+                         qty_note=p["qty_note"], source=source, confidence=0.6 if p["unsure_note"] else 0.9,
+                         purchased_at=now()[:10] if source == "receipt" else None)
+                added += 1
+        conn.execute("DELETE FROM pending_items WHERE batch_id=?", (batch_id,))
+        conn.execute("UPDATE capture_batches SET status='confirmed', confirmed_at=? WHERE id=?", (now(), batch_id))
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {"added": added, "updated": updated, "skipped": skipped}
+
+
+def discard_batch(conn, batch_id: int) -> bool:
+    batch = get_batch(conn, batch_id)
+    if batch is None or batch["status"] in ("confirmed", "discarded"):
+        return False
+    conn.execute("DELETE FROM pending_items WHERE batch_id=?", (batch_id,))
+    set_status(conn, batch_id, "discarded")
+    return True
+
+
+# ----------------------------------------------- family meals and tastes
+
+MEAL_KINDS = ("home", "breakfast_dinner", "dessert", "takeout")
+PREF_KINDS = ("like", "avoid", "allergy", "note")
+
+
+def _meal(r) -> dict | None:
+    if r is None:
+        return None
+    m = dict(r)
+    m["ingredients"] = json.loads(m["ingredients"]) if m.get("ingredients") else []
+    return m
+
+
+EFFORTS = ("easy", "medium", "hard")
+
+
+def _with_ratings(conn, meals: list[dict]) -> list[dict]:
+    """Adds likes (average of the 1-5 ratings, or None) and rated (how many ratings) to each meal."""
+    stats = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT meal_id, AVG(rating), COUNT(*) FROM meal_ratings GROUP BY meal_id")}
+    for m in meals:
+        avg, n = stats.get(m["id"], (None, 0))
+        m["likes"] = round(avg, 1) if avg is not None else None
+        m["rated"] = n
+    return meals
+
+
+def list_family_meals(conn) -> list[dict]:
+    return _with_ratings(conn, [_meal(r) for r in conn.execute("SELECT * FROM family_meals ORDER BY kind, name COLLATE NOCASE")])
+
+
+def get_family_meal(conn, meal_id: int) -> dict | None:
+    m = _meal(conn.execute("SELECT * FROM family_meals WHERE id=?", (meal_id,)).fetchone())
+    return _with_ratings(conn, [m])[0] if m else None
+
+
+def find_family_meal(conn, name: str) -> dict | None:
+    m = _meal(conn.execute("SELECT * FROM family_meals WHERE name=? COLLATE NOCASE", (" ".join((name or "").split()),)).fetchone())
+    return _with_ratings(conn, [m])[0] if m else None
+
+
+def set_effort(conn, meal_id: int, effort: str | None) -> None:
+    if effort not in (None, "") and effort not in EFFORTS:
+        raise PantryError(f"effort must be one of {', '.join(EFFORTS)}")
+    conn.execute("UPDATE family_meals SET effort=? WHERE id=?", (effort or None, meal_id))
+
+
+def rate_meal(conn, meal_id: int, day: str, rating: int | None) -> None:
+    """How much the family liked it, 1-5, for that day (one rating per meal per day). 0/None removes it."""
+    if get_family_meal(conn, meal_id) is None:
+        raise PantryError("no such meal")
+    if not rating:
+        conn.execute("DELETE FROM meal_ratings WHERE meal_id=? AND day=?", (meal_id, day))
+        return
+    if not isinstance(rating, int) or not 1 <= rating <= 5:
+        raise PantryError("rating must be 1 to 5")
+    conn.execute("INSERT INTO meal_ratings(meal_id,day,rating,created_at) VALUES(?,?,?,?) "
+                 "ON CONFLICT(meal_id,day) DO UPDATE SET rating=excluded.rating, created_at=excluded.created_at",
+                 (meal_id, day, rating, now()))
+
+
+def clean_ingredients(items) -> list[str]:
+    """Main ingredients only: short names, no repeats, at most 15."""
+    out, seen = [], set()
+    for x in items if isinstance(items, list) else []:
+        x = " ".join(str(x).split())[:60]
+        if x and x.lower() not in seen:
+            seen.add(x.lower()); out.append(x)
+    return out[:15]
+
+
+def add_family_meal(conn, *, name: str, kind: str = "home", notes: str | None = None,
+                    ingredients: list[str] | None = None) -> dict:
+    name = _clean_name(name)
+    if kind not in MEAL_KINDS:
+        raise PantryError(f"kind must be one of {', '.join(MEAL_KINDS)}")
+    ing = json.dumps(clean_ingredients(ingredients)) if ingredients else None
+    conn.execute("INSERT OR IGNORE INTO family_meals(name,kind,notes,ingredients) VALUES(?,?,?,?)", (name, kind, notes, ing))
+    m = find_family_meal(conn, name)
+    if ingredients and not m["ingredients"]:
+        conn.execute("UPDATE family_meals SET ingredients=? WHERE id=?", (ing, m["id"]))
+        m = get_family_meal(conn, m["id"])
+    return m
+
+
+def update_family_meal(conn, meal_id: int, *, name: str | None = None, kind: str | None = None,
+                       ingredients: list[str] | None = None) -> dict | None:
+    if get_family_meal(conn, meal_id) is None:
+        return None
+    if name is not None:
+        conn.execute("UPDATE family_meals SET name=? WHERE id=?", (_clean_name(name), meal_id))
+    if kind is not None:
+        if kind not in MEAL_KINDS:
+            raise PantryError(f"kind must be one of {', '.join(MEAL_KINDS)}")
+        conn.execute("UPDATE family_meals SET kind=? WHERE id=?", (kind, meal_id))
+    if ingredients is not None:
+        conn.execute("UPDATE family_meals SET ingredients=? WHERE id=?", (json.dumps(clean_ingredients(ingredients)), meal_id))
+    return get_family_meal(conn, meal_id)
+
+
+def remove_family_meal(conn, meal_id: int) -> bool:
+    return conn.execute("DELETE FROM family_meals WHERE id=?", (meal_id,)).rowcount > 0
+
+
+def list_prefs(conn) -> list[dict]:
+    return [dict(r) for r in conn.execute("SELECT * FROM preferences ORDER BY kind, id")]
+
+
+def add_pref(conn, *, kind: str, text: str) -> dict:
+    if kind not in PREF_KINDS:
+        raise PantryError(f"kind must be one of {', '.join(PREF_KINDS)}")
+    text = _clean_name(text)
+    cur = conn.execute("INSERT INTO preferences(kind,text) VALUES(?,?)", (kind, text))
+    return dict(conn.execute("SELECT * FROM preferences WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def remove_pref(conn, pref_id: int) -> bool:
+    return conn.execute("DELETE FROM preferences WHERE id=?", (pref_id,)).rowcount > 0
+
+
+def log_cooked(conn, name: str, rating: int | None = None) -> dict:
+    name = _clean_name(name)
+    cur = conn.execute("INSERT INTO meals_cooked(name,cooked_at,rating) VALUES(?,?,?)", (name, now(), rating))
+    return dict(conn.execute("SELECT * FROM meals_cooked WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def recent_cooked(conn, days: int = 14) -> list[dict]:
+    since = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - days * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return [dict(r) for r in conn.execute("SELECT * FROM meals_cooked WHERE cooked_at>=? ORDER BY cooked_at DESC", (since,))]
+
+
+# ----------------------------------------------------- needs board
+
+def _author(v) -> str | None:
+    v = " ".join(str(v).split())[:40] if v else None
+    return v or None
+
+
+def board_list(conn, *, done_limit: int = 30) -> dict:
+    """Open things first (oldest on top), then the most recently ticked-off ones."""
+    open_ = [dict(r) for r in conn.execute("SELECT * FROM board_items WHERE done_at IS NULL ORDER BY id")]
+    done = [dict(r) for r in conn.execute("SELECT * FROM board_items WHERE done_at IS NOT NULL ORDER BY done_at DESC, id DESC LIMIT ?", (done_limit,))]
+    return {"open": open_, "done": done}
+
+
+def board_add(conn, *, text: str, author: str | None = None) -> dict:
+    text = " ".join((text or "").split())[:200]
+    if not text:
+        raise PantryError("write what is needed")
+    dup = conn.execute("SELECT * FROM board_items WHERE done_at IS NULL AND lower(text)=lower(?)", (text,)).fetchone()
+    if dup:                                      # same thing written twice is still one thing
+        return dict(dup)
+    cur = conn.execute("INSERT INTO board_items(text,author,created_at) VALUES(?,?,?)", (text, _author(author), now()))
+    shop_add(conn, name=list_name(text), source="board", board_id=cur.lastrowid)     # the board feeds the shopping list
+    return dict(conn.execute("SELECT * FROM board_items WHERE id=?", (cur.lastrowid,)).fetchone())
+
+
+def board_update(conn, item_id: int, *, done: bool | None = None, text: str | None = None) -> dict | None:
+    if conn.execute("SELECT 1 FROM board_items WHERE id=?", (item_id,)).fetchone() is None:
+        return None
+    if text is not None:
+        text = " ".join(text.split())[:200]
+        if not text:
+            raise PantryError("write what is needed")
+        conn.execute("UPDATE board_items SET text=? WHERE id=?", (text, item_id))
+    if done is not None:
+        conn.execute("UPDATE board_items SET done_at=? WHERE id=?", (now() if done else None, item_id))
+        if done:
+            conn.execute("UPDATE shopping_items SET status='got', got_at=? WHERE board_id=? AND status='open'", (now(), item_id))
+        else:
+            conn.execute("UPDATE shopping_items SET status='open', got_at=NULL WHERE board_id=? AND status='got'", (item_id,))
+    return dict(conn.execute("SELECT * FROM board_items WHERE id=?", (item_id,)).fetchone())
+
+
+def board_remove(conn, item_id: int, *, max_age_s: int | None = None) -> bool:
+    """max_age_s limits removal to items added in the last few seconds (the tablet's 'undo')."""
+    if max_age_s is not None:
+        r = conn.execute("SELECT created_at FROM board_items WHERE id=?", (item_id,)).fetchone()
+        if r is None:
+            return False
+        age = datetime.now(timezone.utc) - datetime.strptime(r[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        if age.total_seconds() > max_age_s:
+            raise PantryError("too late to undo; ask a grown-up to remove it")
+    conn.execute("DELETE FROM shopping_items WHERE board_id=? AND status='open'", (item_id,))
+    return conn.execute("DELETE FROM board_items WHERE id=?", (item_id,)).rowcount > 0
+
+
+def board_clear_done(conn) -> int:
+    return conn.execute("DELETE FROM board_items WHERE done_at IS NOT NULL").rowcount
+
+
+# ------------------------------------------------------- shopping list
+
+STORES = ("giant", "target", "walmart", "harris_teeter", "sams")
+
+_ASK = re.compile(r"^(?:please\s+)?(?:(?:the\s+)?\w+\s+)?(?:need|needs|want|wants|are out of|is out of|ran out of|out of|get|buy)\s+"
+                  r"(?:more\s+|some\s+|the\s+|a\s+|an\s+)*", re.I)
+_TAIL = re.compile(r"\s*(?:again|please|asap|soon)?[\s.!?]*$", re.I)
+
+
+def list_name(text: str) -> str:
+    """'Kids want the strawberry yogurt again' -> 'strawberry yogurt'. Falls back to the text as written."""
+    t = " ".join(text.split())
+    t2 = _TAIL.sub("", _ASK.sub("", t, count=1)).strip()
+    return (t2 or t)[:120]
+
+
+def _store(v):
+    v = (v or "").strip().lower() or None
+    if v is not None and v not in STORES:
+        raise PantryError(f"store must be one of {', '.join(STORES)} (or empty for any)")
+    return v
+
+
+def _shop_row(conn, sid):
+    return row(conn.execute("SELECT * FROM shopping_items WHERE id=?", (sid,)).fetchone())
+
+
+def shop_list(conn) -> dict:
+    order = "ORDER BY CASE section " + " ".join(f"WHEN '{x}' THEN {n}" for n, x in enumerate(sections.SECTIONS)) + " END, id"
+    q = "SELECT * FROM shopping_items WHERE status=? " + order
+    rows = lambda st: [{**dict(r), "drink": sections.is_drink(r["name"])} for r in conn.execute(q, (st,))]
+    return {"open": rows("open"), "got": rows("got")}
+
+
+def shop_add(conn, *, name: str, store: str | None = None, qty_text: str | None = None, source: str = "manual",
+             board_id: int | None = None, section: str | None = None) -> dict:
+    name = _clean_name(name)
+    key = normalize_key(name)
+    dup = conn.execute("SELECT * FROM shopping_items WHERE status IN ('open','got') AND key=?", (key,)).fetchone()
+    if dup:                                      # already on the list: keep one line
+        if board_id and not dup["board_id"]:
+            conn.execute("UPDATE shopping_items SET board_id=? WHERE id=?", (board_id, dup["id"]))
+        return _shop_row(conn, dup["id"])
+    section = section if section in sections.SECTIONS else sections.guess(name)
+    cur = conn.execute("INSERT INTO shopping_items(name,key,section,store,qty_text,source,board_id,created_at) VALUES(?,?,?,?,?,?,?,?)",
+                       (name, key, section, _store(store), _note(qty_text), source, board_id, now()))
+    return _shop_row(conn, cur.lastrowid)
+
+
+# ------------------------------------------------------- weekly regulars (staples)
+
+WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+DEFAULT_STAPLES_DAY = 4                          # Friday: the new ads start around then
+
+
+def staples_day(conn) -> int:
+    r = conn.execute("SELECT value FROM app_settings WHERE key='staples_day'").fetchone()
+    try:
+        d = int(json.loads(r[0])) if r else DEFAULT_STAPLES_DAY
+    except (ValueError, TypeError):
+        d = DEFAULT_STAPLES_DAY
+    return d if 0 <= d <= 6 else DEFAULT_STAPLES_DAY
+
+
+def set_staples_day(conn, day: int) -> int:
+    if not isinstance(day, int) or not 0 <= day <= 6:
+        raise PantryError("day must be 0 (Monday) to 6 (Sunday)")
+    conn.execute("INSERT INTO app_settings(key,value) VALUES('staples_day',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                 (json.dumps(day),))
+    return day
+
+
+def staples_list(conn) -> dict:
+    return {"items": [dict(r) for r in conn.execute("SELECT id,name,qty_text,last_added FROM staples ORDER BY id")],
+            "day": staples_day(conn), "day_name": WEEKDAYS[staples_day(conn)]}
+
+
+def staple_add(conn, *, name: str, qty_text: str | None = None) -> dict:
+    name = _clean_name(name)
+    key = normalize_key(name)
+    r = conn.execute("SELECT id FROM staples WHERE key=?", (key,)).fetchone()
+    if r is None:
+        cur = conn.execute("INSERT INTO staples(name,key,qty_text,created_at) VALUES(?,?,?,?)", (name, key, _note(qty_text), now()))
+        r = {"id": cur.lastrowid}
+    return dict(conn.execute("SELECT id,name,qty_text,last_added FROM staples WHERE id=?", (r["id"],)).fetchone())
+
+
+def staple_remove(conn, sid: int) -> bool:
+    return conn.execute("DELETE FROM staples WHERE id=?", (sid,)).rowcount > 0
+
+
+def staples_due(conn, today: date | None = None, *, force: bool = False) -> list[dict]:
+    """Put each weekly regular on the list once per week, starting on the chosen weekday. Safe to call often: a
+    regular added this week (or already on the list) is not added again. force=True adds them all now."""
+    today = today or datetime.now(ZoneInfo("America/New_York")).date()
+    due = today - timedelta(days=(today.weekday() - staples_day(conn)) % 7)       # most recent chosen weekday
+    added = []
+    for r in conn.execute("SELECT * FROM staples ORDER BY id").fetchall():
+        if not force and r["last_added"] and r["last_added"] >= due.isoformat():
+            continue
+        line = shop_add(conn, name=r["name"], qty_text=r["qty_text"], source="weekly")
+        conn.execute("UPDATE staples SET last_added=? WHERE id=?", (today.isoformat(), r["id"]))
+        added.append(line)
+    return added
+
+
+def shop_update(conn, sid: int, **fields) -> dict | None:
+    cur = _shop_row(conn, sid)
+    if cur is None or cur["status"] == "bought":
+        return None
+    sets, vals = [], []
+    if fields.get("name") is not None:
+        name = _clean_name(fields["name"])
+        sets += ["name=?", "key=?"]; vals += [name, normalize_key(name)]
+    if "store" in fields:
+        sets.append("store=?"); vals.append(_store(fields["store"]))
+    if "qty_text" in fields:
+        sets.append("qty_text=?"); vals.append(_note(fields["qty_text"]))
+    if fields.get("section") is not None:
+        if fields["section"] not in sections.SECTIONS:
+            raise PantryError("unknown section")
+        sets.append("section=?"); vals.append(fields["section"])
+    if fields.get("got") is not None:
+        got = bool(fields["got"])
+        sets += ["status=?", "got_at=?"]; vals += ["got" if got else "open", now() if got else None]
+        if cur["board_id"]:                        # ticking it off in the store ticks it off the board too
+            conn.execute("UPDATE board_items SET done_at=? WHERE id=?", (now() if got else None, cur["board_id"]))
+    if sets:
+        conn.execute(f"UPDATE shopping_items SET {', '.join(sets)} WHERE id=?", (*vals, sid))
+    return _shop_row(conn, sid)
+
+
+def shop_remove(conn, sid: int) -> bool:
+    return conn.execute("DELETE FROM shopping_items WHERE id=? AND status IN ('open','got')", (sid,)).rowcount > 0
+
+
+def shop_finish(conn, pantry: list[dict]) -> dict:
+    """End of a trip: everything in the cart becomes purchase history; the picked ones go into the pantry.
+    pantry = [{"id": shopping id, "location": "fridge"}, ...]"""
+    got = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM shopping_items WHERE status='got'")}
+    added = 0
+    for p in pantry[:200]:
+        r = got.get(int(p.get("id", 0)))
+        if r is None or sections.is_drink(r["name"]):
+            continue
+        add_item(conn, name=r["name"], location=p.get("location") or sections.HOME.get(r["section"], "pantry"),
+                 qty_note=r["qty_text"], purchased_at=now()[:10], source="shopping")
+        added += 1
+    n = conn.execute("UPDATE shopping_items SET status='bought' WHERE status='got'").rowcount
+    return {"bought": n, "added_to_pantry": added}
+
+
+# ---------------------------------------------------------------- chat
+
+def chat_list(conn, *, limit: int = 60) -> list[dict]:
+    rows = [dict(r) for r in conn.execute("SELECT * FROM chat_messages ORDER BY id DESC LIMIT ?", (limit,))][::-1]
+    for r in rows:
+        r["actions"] = json.loads(r["actions"]) if r["actions"] else []
+    return rows
+
+
+def chat_add(conn, *, role: str, text: str, author: str | None = None, actions: list[dict] | None = None) -> dict:
+    text = (text or "").strip()[:4000]
+    if not text:
+        raise PantryError("write a message")
+    cur = conn.execute("INSERT INTO chat_messages(role,author,text,actions,created_at) VALUES(?,?,?,?,?)",
+                       (role, _author(author), text, json.dumps(actions) if actions else None, now()))
+    r = dict(conn.execute("SELECT * FROM chat_messages WHERE id=?", (cur.lastrowid,)).fetchone())
+    r["actions"] = actions or []
+    return r
+
+
+def chat_resolve(conn, message_id: int) -> bool:
+    return conn.execute("UPDATE chat_messages SET actions=NULL WHERE id=?", (message_id,)).rowcount > 0
+
+
+def chat_delete(conn, message_id: int) -> bool:
+    return conn.execute("DELETE FROM chat_messages WHERE id=?", (message_id,)).rowcount > 0
+
+
+def chat_clear(conn) -> int:
+    return conn.execute("DELETE FROM chat_messages").rowcount
+
+
+# --------------------------------------------------------------- usage
+
+def log_usage(conn, *, feature: str, model: str, input_tokens: int, output_tokens: int, est_cost: float) -> None:
+    conn.execute("INSERT INTO usage_log(ts,feature,model,input_tokens,output_tokens,est_cost) VALUES(?,?,?,?,?,?)",
+                 (now(), feature, model, input_tokens, output_tokens, est_cost))
+
+
+def spend_today(conn) -> float:
+    day = now()[:10]
+    r = conn.execute("SELECT COALESCE(SUM(est_cost),0) FROM usage_log WHERE ts>=?", (day,)).fetchone()
+    return float(r[0])
+
+
+def calls_today(conn, prefix: str = "vision_") -> int:
+    r = conn.execute("SELECT COUNT(*) FROM usage_log WHERE ts>=? AND feature LIKE ?", (now()[:10], prefix + "%")).fetchone()
+    return int(r[0])
+
+
+def usage_summary(conn, days: int = 30) -> list[dict]:
+    since = datetime.now(timezone.utc).timestamp() - days * 86400
+    since_s = datetime.fromtimestamp(since, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return [dict(r) for r in conn.execute(
+        "SELECT feature, model, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, "
+        "ROUND(SUM(est_cost),4) AS est_cost FROM usage_log WHERE ts>=? GROUP BY feature, model ORDER BY est_cost DESC",
+        (since_s,))]

@@ -1,0 +1,17 @@
+[Unit]
+Description=Family Meal Helper: fetch this week's store ads (deals)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=meals
+Group=meals
+WorkingDirectory=/opt/meals
+EnvironmentFile=/etc/meals.env
+ExecStart=/opt/meals/.venv/bin/python -m app.deals refresh
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/meals
