@@ -171,6 +171,10 @@ nav#tabs { box-shadow: 0 -2px 12px rgba(60, 40, 20, .06); }
 .size-row .muted { font-size: .9rem; }
 
 /* Needs info + check-in questions */
+.sec-title { font-weight: 600; color: var(--accent); }
+.need-banner { display: flex; width: 100%; align-items: center; gap: 10px; text-align: left; margin: 8px 0; padding: 10px 14px;
+  border-radius: 14px; color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+.need-banner .sub { color: var(--warn); opacity: .85; }
 .need-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 4px 12px; font-size: .9rem; font-weight: 600;
   color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
 .need-chip .badge { margin-left: 2px; }

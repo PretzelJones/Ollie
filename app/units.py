@@ -281,7 +281,7 @@ def describe(item: dict) -> str:
             return f"{n} {plural(u, n)}" + (f" · {size}{' each' if n > 1 else ''}" if size else "")
         if size:
             left = q * float(item["pkg_size"])
-            extra = f" · {math.ceil(q)} {plural(u, math.ceil(q))}" if q > 1 else ""
+            extra = f" in {math.ceil(q)} {plural(u, math.ceil(q))}" if q > 1 else ""
             return f"{_left(left)} {item.get('pkg_unit') or ''} left".replace("  ", " ") + extra
         return f"{_fmt(q)} {plural(u, q)}"
     if k in ("weight", "volume"):
