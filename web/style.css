@@ -275,3 +275,14 @@ details.earlier > summary { cursor: pointer; color: var(--muted); font-size: .9r
 .reg-x { flex: none; width: 44px; min-width: 44px; height: 40px; min-height: 40px; padding: 0; border-radius: 999px; font-size: 1rem; font-weight: 700;
   color: var(--bad); border: 1px solid var(--bad); background: none; }
 .field-label { display: block; margin: 14px 0 6px; color: var(--muted); font-size: .9rem; }
+
+/* What we need: a checklist with the add button pinned at the bottom of the sheet */
+.needs-btn { display: flex; width: 100%; align-items: center; gap: 10px; text-align: left; margin-top: 12px; padding: 10px 12px;
+  min-height: 52px; border-radius: 14px; font-weight: 600; color: var(--accent); background: var(--card); border: 1px solid var(--line); }
+.needs-btn .grow { flex: 1; }
+.need-row { min-height: 52px; }
+.check-done { width: 26px; text-align: center; color: var(--accent); font-weight: 700; flex: none; }
+.need-row .pill { flex: none; font-size: .8rem; }
+.sheet-actions { position: sticky; bottom: -18px; display: grid; gap: 8px; margin: 14px -18px -18px; padding: 12px 18px 18px;
+  background: var(--card); border-top: 1px solid var(--line); }
+.need-row .name::first-letter { text-transform: uppercase; }

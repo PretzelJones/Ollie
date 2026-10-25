@@ -121,6 +121,11 @@ class NewRule(BaseModel):
     home_only: bool = False
 
 
+class NeedsAdd(BaseModel):
+    days: list[str]
+    names: list[str]
+
+
 class PlanAsk(BaseModel):
     days: list[str]                 # the week being shown (the family's local dates)
     todo: list[str] | None = None   # which of them to (re)plan; default all
@@ -577,6 +582,16 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     def get_plan(days: str, c=Depends(conn_dep)):
         plan.apply_due(c)
         return plan.week(c, [d for d in days.split(",") if d][:14])
+
+    @app.get("/v1/plan/needs", dependencies=api)
+    @synced
+    def plan_needs(days: str, c=Depends(conn_dep)):
+        return {"items": plan.what_we_need(c, [d for d in days.split(",") if d][:14])}
+
+    @app.post("/v1/plan/needs/add", dependencies=api)
+    @synced
+    def plan_needs_add(body: NeedsAdd, c=Depends(conn_dep)):
+        return {"added": plan.add_needed(c, body.days[:14], body.names[:60])}
 
     @app.post("/v1/plan/generate", dependencies=api)
     @synced

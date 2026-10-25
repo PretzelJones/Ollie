@@ -2,6 +2,7 @@
 require("fake-indexeddb/auto");
 const { JSDOM } = require("jsdom");
 const BASE = process.env.BASE, TOKEN = process.env.TOKEN;
+const nextDaysNode = n => [...Array(n)].map((_, i) => new Date(Date.now() + i * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const api = (p, o = {}) => fetch(BASE + "/v1" + p, { ...o, headers: { Authorization: "Bearer " + TOKEN, ...(o.headers || {}) } }).then(r => r.json());
 let failed = 0;
@@ -127,7 +128,27 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
     "'Meals & family' holds our meals, the family rules and the reminder");
   click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "Done")); await sleep(300);
   $("#sheet").removeAttribute("open");
+  const listBefore = (await api("/list")).open.length;
   click([...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Plan the week")); await sleep(2500);
+  const ns = $("#sheet");
+  for (let n = 0; n < 30 && !/Not now|Done/.test([...ns.querySelectorAll("button")].map(b => b.textContent).join()); n++) await sleep(200);   // it opens after the plan
+  check(ns.hasAttribute("open") && /What we need this week/.test(ns.textContent) && !bad(ns.textContent), "planning the week shows what we need");
+  check((await api("/list")).open.length === listBefore, "and adds nothing to the shopping list by itself");
+  // a dinner that surely needs shopping (the week's picks are random): the checklist ticks what's probably missing
+  const jh = { method: "POST", headers: { "Content-Type": "application/json" } };
+  const sm2 = await api("/meals", { ...jh, body: JSON.stringify({ name: "Smoke Test Supper", ingredients: ["zesty smoke sauce", "smoke noodles"] }) });
+  const lastDay = nextDaysNode(7)[6];
+  await api(`/plan/${lastDay}`, { ...jh, method: "PUT", body: JSON.stringify({ meal_id: sm2.id }) });
+  w.whatWeNeedSheet([lastDay], "Smoke Test Supper");
+  for (let n = 0; n < 30 && !/smoke noodles/.test(ns.textContent); n++) await sleep(200);
+  const ticks = [...ns.querySelectorAll("input[type=checkbox]")].filter(x => x.checked);
+  check(ticks.length === 2 && /smoke noodles/.test(ns.textContent) && /for .*Smoke Test Supper/.test(ns.textContent), "a dinner's missing ingredients come ticked, with the dinner they're for");
+  ticks.slice(1).forEach(x => { x.checked = false; x.dispatchEvent(new w.Event("change", { bubbles: true })); });
+  const addB = [...ns.querySelectorAll("button")].find(x => /^Add 1 to the shopping list$/.test(x.textContent));
+  check(!!addB, "unticking leaves 'Add 1 to the shopping list'");
+  click(addB); await sleep(1000);
+  check((await api("/list")).open.length === listBefore + 1, "tapping it adds just that one");
+  ns.removeAttribute("open");
   const dayRows = [...w.document.querySelectorAll("#view .dayrow")];
   const planned = dayRows.filter(r => !/Not planned/.test(r.textContent));
   check(dayRows.length === 7 && planned.length === 7 && !bad(view()), `'Plan the week' plans all 7 nights (${planned.length})`);

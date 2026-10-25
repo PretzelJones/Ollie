@@ -41,53 +41,57 @@ def test_family_rules_apply_to_the_right_meals(conn):
     assert len(plan.list_rules(conn)) == n
 
 
-def test_planned_day_puts_only_missing_main_ingredients_on_the_list(conn):
+def test_planning_tells_what_is_needed_but_leaves_the_list_alone(conn):
     core.add_item(conn, name="Giant 80% lean ground beef", location="fridge")
     v = plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"])
     assert v["have"] == ["ground beef"] and v["missing"] == ["taco shells", "shredded cheese", "lettuce"]   # no salt
-    lst = {i["name"]: i for i in core.shop_list(conn)["open"]}
-    assert set(lst) == {"taco shells", "shredded cheese", "lettuce"}
-    assert lst["taco shells"]["qty_text"] == "for Tue: Tacos" and lst["taco shells"]["source"] == "plan"
+    assert core.shop_list(conn)["open"] == []                                  # the pantry is a guess: nothing added by itself
+    need = plan.what_we_need(conn, ["2026-10-27"])
+    assert [(e["name"], e["missing"]) for e in need] == [("lettuce", True), ("shredded cheese", True), ("taco shells", True),
+                                                         ("ground beef", False)]       # probably missing first
+    assert need[0]["for"] == "for Tue: Tacos" and not need[0]["on_list"]
 
 
-def test_swaps_add_their_items_and_changing_a_day_takes_lines_back(conn):
-    burgers = core.find_family_meal(conn, "Cheeseburgers and Fries")["id"]
-    core.shop_add(conn, name="frozen fries")                                  # already on the list by hand: plan reuses it
-    v = plan.set_day(conn, "2026-10-26", meal_id=burgers)
-    assert v["swaps"][0]["person"] == "Brody" and "hot dogs" in v["missing"] and "hot dog buns" in v["missing"]
-    core.shop_add(conn, name="milk")                                          # someone's own line
-    plan.set_day(conn, "2026-10-26", meal_id=core.find_family_meal(conn, "Spaghetti and Meatballs")["id"])
-    names = {i["name"] for i in core.shop_list(conn)["open"]}
-    assert "hot dogs" not in names and "hamburger buns" not in names         # burger night's lines are gone
-    assert {"milk", "frozen fries", "spaghetti"} <= names                     # people's own lines stay
-    plan.clear_day(conn, "2026-10-26")
-    assert {i["name"] for i in core.shop_list(conn)["open"]} == {"milk", "frozen fries"}
-
-
-def test_ticked_lines_are_never_taken_back(conn):
-    plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"])
-    shells = next(i for i in core.shop_list(conn)["open"] if i["name"] == "taco shells")
-    core.shop_update(conn, shells["id"], got=True)                            # already in the cart
-    plan.clear_day(conn, "2026-10-27")
-    assert [i["name"] for i in core.shop_list(conn)["got"]] == ["taco shells"]
-
-
-def test_two_days_share_a_line_and_label_both(conn):
+def test_ticked_needs_go_on_the_list_labeled_with_their_dinners(conn):
     beef_meals = [core.find_family_meal(conn, n)["id"] for n in ("Tacos", "Cheeseburgers and Fries")]
     plan.set_day(conn, "2026-10-26", meal_id=beef_meals[0])
     plan.set_day(conn, "2026-10-29", meal_id=beef_meals[1])
-    beef = next(i for i in core.shop_list(conn)["open"] if i["name"] == "ground beef")
-    assert beef["qty_text"] == "for Mon, Thu"
+    days = ["2026-10-26", "2026-10-29"]
+    beef = next(e for e in plan.what_we_need(conn, days) if e["name"] == "ground beef")
+    assert beef["for"] == "for Mon, Thu"                                       # one line for both dinners
+    assert plan.add_needed(conn, days, ["ground beef", "lettuce", "not a thing"]) == 2
+    lst = {i["name"]: i for i in core.shop_list(conn)["open"]}
+    assert set(lst) == {"ground beef", "lettuce"} and lst["ground beef"]["qty_text"] == "for Mon, Thu"
+    assert next(e for e in plan.what_we_need(conn, days) if e["name"] == "ground beef")["on_list"]
+    assert plan.add_needed(conn, days, ["ground beef"]) == 0                   # already on the list: not twice
     plan.clear_day(conn, "2026-10-26")
-    beef = next(i for i in core.shop_list(conn)["open"] if i["name"] == "ground beef")
-    assert beef["qty_text"] == "for Thu: Cheeseburgers and Fries"            # still needed Thursday
+    assert {i["name"] for i in core.shop_list(conn)["open"]} == {"ground beef", "lettuce"}   # her lines are hers
 
 
-def test_shared_pantry_item_is_flagged(conn):
+def test_swaps_count_as_needs(conn):
+    v = plan.set_day(conn, "2026-10-26", meal_id=core.find_family_meal(conn, "Cheeseburgers and Fries")["id"])
+    assert v["swaps"][0]["person"] == "Brody" and "hot dogs" in v["missing"] and "hot dog buns" in v["missing"]
+    assert {"hot dogs", "hot dog buns"} <= {e["name"] for e in plan.what_we_need(conn, ["2026-10-26"])}
+
+
+def test_lines_an_older_plan_added_still_follow_their_day(conn):
+    plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"])
+    old = core.shop_add(conn, name="taco shells", source="plan")              # how earlier versions filled the list
+    kept = core.shop_add(conn, name="lettuce", source="plan")
+    for s in (old, kept):
+        conn.execute("INSERT INTO plan_links(day,shop_id) VALUES('2026-10-27',?)", (s["id"],))
+    core.shop_update(conn, kept["id"], got=True)                               # already in the cart: never taken back
+    plan.clear_day(conn, "2026-10-27")
+    assert core.shop_list(conn)["open"] == [] and [i["name"] for i in core.shop_list(conn)["got"]] == ["lettuce"]
+
+
+def test_shared_pantry_item_shows_both_dinners(conn):
     core.add_item(conn, name="ground beef", location="fridge")
     plan.set_day(conn, "2026-10-26", meal_id=core.find_family_meal(conn, "Tacos")["id"])
     plan.set_day(conn, "2026-10-29", meal_id=core.find_family_meal(conn, "Cheeseburgers and Fries")["id"])
-    assert any("ground beef" in w and "Mon, Thu" in w for w in plan.week(conn, WEEK)["warnings"])
+    beef = next(e for e in plan.what_we_need(conn, WEEK) if e["name"] == "ground beef")
+    assert not beef["missing"] and beef["for"] == "for Mon, Thu"              # in the checklist, not a warning
+    assert plan.week(conn, WEEK)["warnings"] == []
 
 
 def test_custom_and_takeout_days(conn):
@@ -174,10 +178,14 @@ def test_plan_api(settings):
         w = c.post("/v1/plan/generate", json={"days": WEEK}, headers=H).json()
         assert w["days"][0]["plan"]["title"] == "Tacos" and all(d["plan"] for d in w["days"])
         listed = lambda: {i["name"] for i in core.shop_list(c.app.state.conn)["open"]}       # not GET /v1/list: after 8 PM that marks today made
-        assert listed() >= {"ground beef", "taco shells"}
+        assert listed() == set()                                                             # planning leaves the list alone
+        need = c.get("/v1/plan/needs", params={"days": WEEK[0]}, headers=H).json()["items"]
+        assert {e["name"] for e in need} == {"ground beef", "taco shells"} and all(e["missing"] for e in need)
+        assert c.post("/v1/plan/needs/add", json={"days": [WEEK[0]], "names": ["taco shells"]}, headers=H).json() == {"added": 1}
+        assert listed() == {"taco shells"}
         r = c.put(f"/v1/plan/{WEEK[0]}", json={"title": "Leftovers", "kind": "custom"}, headers=H).json()
         assert r["plan"]["title"] == "Leftovers"
-        assert "taco shells" not in listed()
+        assert listed() == {"taco shells"}                                                  # added by hand: stays
         assert c.delete(f"/v1/plan/{WEEK[1]}", headers=H).json() == {"ok": True}
         w = c.get("/v1/plan", params={"days": ",".join(WEEK)}, headers=H).json()
         assert w["days"][1]["plan"] is None
@@ -382,12 +390,12 @@ def test_changing_only_the_note_keeps_a_made_day_made(conn):
         plan.set_note(conn, "2026-11-30", "x")
 
 
-def test_once_made_the_meal_takes_its_lines_back_off_the_list(conn):
+def test_once_made_the_meal_is_no_longer_needed(conn):
     from datetime import datetime
     from zoneinfo import ZoneInfo
     m = core.add_family_meal(conn, name="Meatball Night", ingredients=["meatballs", "garlic bread"])
     day = "2026-10-24"
-    plan.set_day(conn, day, meal_id=m["id"])                                         # nothing in the pantry: both go on the list
-    assert sorted(s["name"].lower() for s in core.shop_list(conn)["open"]) == ["garlic bread", "meatballs"]
+    plan.set_day(conn, day, meal_id=m["id"])                                         # nothing in the pantry: both needed
+    assert sorted(e["name"].lower() for e in plan.what_we_need(conn, [day])) == ["garlic bread", "meatballs"]
     plan.apply_due(conn, datetime(2026, 10, 24, 20, 5, tzinfo=ZoneInfo("America/New_York")))
-    assert core.shop_list(conn)["open"] == []
+    assert plan.what_we_need(conn, [day]) == [] and core.shop_list(conn)["open"] == []

@@ -162,27 +162,59 @@ def needs(conn, row: dict | None) -> tuple[list[str], list[str], list[dict]]:
 
 
 def sync_list(conn, day: str) -> None:
-    """Make the shopping list match this day: add what's missing (linked to the day), and take back lines the day
-    added that it no longer needs (only if nobody ticked them and no other day wants them)."""
+    """Planning doesn't write the shopping list any more: the family picks from "What we need" (the pantry is only a
+    guess). Lines an earlier plan put there still follow their day: taken back once the day no longer needs them
+    (only if nobody ticked them and no other day wants them)."""
     row = _row(conn, day)
     _, missing, _ = needs(conn, row)
-    want = {core.normalize_key(core.split_amount(m)[1]): core.split_amount(m)[1] for m in missing}      # the list says "spaghetti sauce", not "3 pounds"
+    want = {core.normalize_key(core.split_amount(m)[1]) for m in missing}
     linked = {r[0]: r[1] for r in conn.execute(
         "SELECT s.id, s.key FROM plan_links l JOIN shopping_items s ON s.id=l.shop_id WHERE l.day=?", (day,))}
-    touched = set(linked)
     for sid, key in linked.items():
         if key not in want:
             conn.execute("DELETE FROM plan_links WHERE day=? AND shop_id=?", (day, sid))
-    if row is not None:
-        have_keys = set(linked.values())
-        for key, name in want.items():
-            if key in have_keys:
-                continue
-            s = core.shop_add(conn, name=name, source="plan")
-            conn.execute("INSERT OR IGNORE INTO plan_links(day,shop_id) VALUES(?,?)", (day, s["id"]))
-            touched.add(s["id"])
-    for sid in touched:
+    for sid in linked:
         _relabel_or_drop(conn, sid)
+
+
+def what_we_need(conn, days: list[str]) -> list[dict]:
+    """Every main ingredient the planned dinners in `days` call for, once each: whether the pantry probably has it,
+    which dinners want it, and whether it's already on the shopping list. Made and skipped days are left out.
+    [{name, key, missing, on_list, for}] with the probably-missing ones first."""
+    out: dict[str, dict] = {}
+    for d in [_day(x) for x in days]:
+        row = _row(conn, d)
+        if row is None or row.get("used_at") or row.get("skipped_at"):
+            continue
+        have, missing, _ = needs(conn, row)
+        for ing, miss in [(i, False) for i in have] + [(i, True) for i in missing]:
+            name = core.split_amount(ing)[1]                  # the list says "spaghetti sauce", not "3 pounds"
+            key = core.normalize_key(name)
+            if not key:
+                continue
+            e = out.setdefault(key, {"name": name, "key": key, "missing": False, "days": []})
+            e["missing"] = e["missing"] or miss
+            if (d, row["title"]) not in e["days"]:
+                e["days"].append((d, row["title"]))
+    listed = {r[0] for r in conn.execute("SELECT key FROM shopping_items WHERE status IN ('open','got')")}
+    res = []
+    for e in out.values():
+        days_ = e.pop("days")
+        e["for"] = f"for {label(days_[0][0])}: {days_[0][1]}" if len(days_) == 1 else "for " + ", ".join(label(x) for x, _ in days_)
+        e["on_list"] = e["key"] in listed
+        res.append(e)
+    return sorted(res, key=lambda e: (not e["missing"], e["name"].lower()))
+
+
+def add_needed(conn, days: list[str], names: list[str]) -> int:
+    """Put the ticked ingredients on the shopping list, labeled with the dinners they're for."""
+    wanted = {core.normalize_key(n) for n in names}
+    n = 0
+    for e in what_we_need(conn, days):
+        if e["key"] in wanted and not e["on_list"]:
+            core.shop_add(conn, name=e["name"], qty_text=e["for"], source="dinner")
+            n += 1
+    return n
 
 
 def _relabel_or_drop(conn, sid: int) -> None:
@@ -629,13 +661,8 @@ def set_note(conn, day: str, note: str | None) -> dict:
 
 def week(conn, days: list[str]) -> dict:
     out = [day_view(conn, _day(d)) for d in days]
-    # The pantry knows what we have, not how much: flag ingredients that two planned days both count on.
-    uses: dict[str, list[str]] = {}
-    for d in out:
-        for i in d["have"]:
-            uses.setdefault(core.normalize_key(i), []).append(d["weekday"])
-    names = {core.normalize_key(i): i for d in out for i in d["have"]}
-    warnings = [f"{names[k]}: planned {', '.join(v)}. Check there's enough." for k, v in uses.items() if len(v) > 1]
+    # An ingredient two dinners both count on shows in "What we need" as "for Sun, Wed"; only a repeated meal is flagged.
+    warnings: list[str] = []
     titles: dict[str, list[str]] = {}
     for d in out:
         if d["plan"] and d["plan"]["kind"] != "takeout":
