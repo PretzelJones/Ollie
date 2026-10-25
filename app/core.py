@@ -84,15 +84,14 @@ def list_items(conn, *, location: str | None = None, q: str | None = None, limit
     if location:
         sql += " AND location=?"
         args.append(_check_location(location))
+    sql += " ORDER BY location, name COLLATE NOCASE"
+    rows = [_item(r) for r in conn.execute(sql, args)]
     if q:
-        # every word of the search, in any order, in the name or the brand ('ragu', 'sauce pasta', 'tomatoes')
-        for w in normalize_key(q).split() or [q.lower()]:
-            w = w[:-1] if w.endswith("s") and len(w) > 3 else w
-            sql += " AND (key LIKE ? OR lower(COALESCE(brand,'')) LIKE ?)"
-            args += [f"%{w}%", f"%{w}%"]
-    sql += " ORDER BY location, name COLLATE NOCASE LIMIT ?"
-    args.append(max(1, min(limit, 2000)))
-    return [_item(r) for r in conn.execute(sql, args)]
+        # every word of the search, in any order, in the name or the brand, accents and plurals ignored
+        # ('ragu' finds Pasta sauce by Ragú, 'sauce pasta' and 'tomatoes' work too)
+        words = [w[:-1] if w.endswith("s") and len(w) > 3 else w for w in re.sub(r"[^a-z0-9 ]+", " ", plain(q)).split()]
+        rows = [i for i in rows if all(w in plain(f"{i['name']} {i.get('brand') or ''}") for w in words)]
+    return rows[:max(1, min(limit, 2000))]
 
 
 def get_item(conn, item_id: int) -> dict | None:
@@ -309,7 +308,7 @@ _PRODUCT = {"soup", "crumb", "fry", "fries", "chip", "powder", "salt", "mix", "s
             "seasoning", "spice", "broth", "stock", "bar", "cracker", "cookie", "cereal", "kit", "syrup", "glaze", "dip",
             "candy", "pie", "cake", "muffin", "gravy", "vinegar", "oil", "extract", "flake", "bouillon", "stuffing",
             "pudding", "gelatin", "sweetener", "drink", "soda", "tea", "coffee", "creamer", "yogurt", "ice", "jam", "jelly",
-            "salsa", "relish", "hash", "noodle", "pasta",
+            "salsa", "relish", "hash", "noodle", "pasta", "tortilla", "pita", "bun", "bagel", "biscuit", "wrap",
             "evaporated", "malted", "powdered", "instant", "canned", "flavor", "flavored", "dessert"}
 _DIFFERENT_MILK = {"condensed", "chocolate", "almond", "oat", "coconut", "soy", "buttermilk"}
 _CHEESES = {"mozzarella", "parmesan", "cheddar", "ricotta", "colby", "jack", "provolone", "swiss", "feta", "american",
@@ -352,19 +351,28 @@ def _ingredient_spec(name: str) -> tuple[list[set[str]], set[str]]:
             alts = [set(_tokens(g)) for g in group]
             if group == _SAME[2]:
                 alts = [{w} for w in _PASTA]
-            return alts, allowed | {t for a in alts for t in a}
+            return alts, allowed | {t for a in alts for t in a} | {"and"}
     return [ws], allowed
 
 
-def _item_words(name: str) -> set[str]:
-    ws = set(_tokens(re.sub(r"\([^)]*\)", " ", name))) - _STOP           # '(canned)', '(in produce bag)' are notes
-    return ws - {"cheese"} if ws & _CHEESES else ws
+def _item_words(name: str) -> tuple[set[str], set[str]]:
+    """(the item's words, the words before its last 'and': 'Diced tomatoes and green chilies' is a combination food,
+    'Good & Gather Large Eggs' is just eggs)."""
+    raw = _tokens(re.sub(r"\([^)]*\)", " ", name))                       # '(canned)', '(in produce bag)' are notes
+    ws = set(raw) - _STOP
+    ws = ws - {"cheese"} if ws & _CHEESES else ws
+    before = set(raw[:len(raw) - raw[::-1].index("and") - 1]) if "and" in raw else set()
+    return ws, before
 
 
-def _is(spec: tuple[list[set[str]], set[str]], words: set[str]) -> bool:
+def _is(spec: tuple[list[set[str]], set[str]], item: tuple[set[str], set[str]]) -> bool:
     options, allowed = spec
-    if not any(o <= words for o in options):
+    words, before_and = item
+    hit = next((o for o in options if o <= words), None)
+    if hit is None:
         return False
+    if before_and and "and" not in allowed and hit <= before_and:
+        return False                       # 'tomatoes' isn't 'diced tomatoes and green chilies' (Ro-Tel)
     extra = words - allowed
     if extra & _PRODUCT:
         return False

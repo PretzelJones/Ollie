@@ -167,6 +167,16 @@ def test_a_shared_word_is_not_the_same_food():
     assert not m("chicken breast", "Canned chicken breast") and m("canned pumpkin", "Canned pumpkin")
     assert m("2 1/4 cups all-purpose flour", "Flour") and m("1 cup semi-sweet chocolate chips", "Chocolate chips")
     assert not m("sugar", "Powdered sugar") and m("powdered sugar", "Powdered sugar") and not m("taco shells", "Caramel dessert taco shells")
+    assert not m("tomatoes", "Diced tomatoes and green chilies") and m("eggs", "Good & Gather Large Eggs, Grade A")
+    assert not m("flour", "Flour tortillas") and not m("hot dogs", "Hot dog buns") and m("hot dog buns", "Hot dog buns")
+
+
+def test_search_ignores_accents_plurals_and_word_order(conn):
+    core.add_item(conn, name="Pasta sauce", brand="Ragú Chunky", location="fridge")
+    core.add_item(conn, name="Diced tomatoes", location="pantry")
+    assert [i["name"] for i in core.list_items(conn, q="ragu")] == ["Pasta sauce"]
+    assert [i["name"] for i in core.list_items(conn, q="sauce pasta")] == ["Pasta sauce"]
+    assert [i["name"] for i in core.list_items(conn, q="tomatoes")] == ["Diced tomatoes"]
 
 
 def test_cooked_returns_candidates_and_bulk_used_removes_them(tmp_path):

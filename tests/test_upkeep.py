@@ -173,7 +173,10 @@ def test_needs_info_asks_once_and_only_about_food_meals_use(conn):
     core.add_item(conn, name="Meatballs", location="freezer", qty_num=1, qty_unit="bag")
     core.add_item(conn, name="Pretzels", location="pantry", qty_num=1, qty_unit="bag")          # no meal uses it
     core.add_item(conn, name="Mystery jar", location="fridge", confidence=0.6)
-    core.add_family_meal(conn, name="Spaghetti", ingredients=["8 oz spaghetti", "meatballs"])
+    m = core.add_family_meal(conn, name="Spaghetti", ingredients=["8 oz spaghetti", "meatballs"])
+    q = {g["item"]: [x["kind"] for x in g["questions"]] for g in needs.questions(conn)}
+    assert q == {"Spaghetti": ["size"], "Mystery jar": ["unsure"]}          # recipe amounts: only for dinners coming up
+    plan.set_day(conn, core.local_today(), meal_id=m["id"])
     q = {g["item"]: [x["kind"] for x in g["questions"]] for g in needs.questions(conn)}
     assert q == {"Spaghetti": ["size"], "Meatballs": ["amount"], "Mystery jar": ["unsure"]}
     needs.skip(conn, "unsure:" + str(core.list_items(conn, q="mystery")[0]["id"]))

@@ -5,12 +5,21 @@
 - unsure: a photo read it but wasn't sure what it was.
 
 Only asked for food that's in the pantry and a meal actually uses (no nagging about the snack nobody cooks with), and a
-skipped question is never asked again.
+skipped question is never asked again. Recipe amounts are asked only for dinners planned this week; the after-dinner
+check-in asks about the rest when a meal is actually made.
 """
 from __future__ import annotations
 
+from datetime import date, timedelta
+
 from . import core, units
 from .plan import is_staple
+
+
+def _planned_meals(conn) -> set[int]:
+    today = date.fromisoformat(core.local_today())
+    return {r[0] for r in conn.execute("SELECT meal_id FROM plan_days WHERE meal_id IS NOT NULL AND used_at IS NULL AND day BETWEEN ? AND ?",
+                                       (today.isoformat(), (today + timedelta(days=6)).isoformat()))}
 
 
 def _skipped(conn) -> set[str]:
@@ -27,6 +36,7 @@ def questions(conn) -> list[dict]:
     """Grouped by pantry item: [{item_id, item, amount_text, questions: [...]}]."""
     skipped = _skipped(conn)
     meals = core.list_family_meals(conn)
+    soon = _planned_meals(conn)
     groups: dict[int, dict] = {}
     asked_lines: set[tuple[int, str]] = set()
 
@@ -47,7 +57,7 @@ def questions(conn) -> list[dict]:
         for u in uses:
             a = units.parse(u["line"])
             k = f"amount:{u['meal_id']}:{core.normalize_key(u['line'])}"
-            if a.num is not None or is_staple(a.rest) or k in skipped or (u["meal_id"], u["line"]) in asked_lines:
+            if a.num is not None or is_staple(a.rest) or k in skipped or u["meal_id"] not in soon or (u["meal_id"], u["line"]) in asked_lines:
                 continue
             asked_lines.add((u["meal_id"], u["line"]))
             group(i)["questions"].append({"kind": "amount", "key": k, "meal_id": u["meal_id"], "meal": u["meal"],

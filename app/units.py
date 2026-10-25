@@ -249,9 +249,16 @@ def plural(unit: str, n: float) -> str:
         return unit
     if n is not None and n <= 1:
         return unit
+    if unit in ("loaf", "half", "leaf"):
+        return unit[:-1] + "ves"
     if unit.endswith(("x", "ch", "sh")):
         return unit + "es"
     return unit + "s"
+
+
+def _left(n: float) -> str:
+    """'19.92 oz left' reads as '20 oz left'; small amounts keep quarters."""
+    return _fmt(round(n) if n >= 4 else round(n * 4) / 4)
 
 
 def size_text(item: dict) -> str:
@@ -275,7 +282,7 @@ def describe(item: dict) -> str:
         if size:
             left = q * float(item["pkg_size"])
             extra = f" · {math.ceil(q)} {plural(u, math.ceil(q))}" if q > 1 else ""
-            return f"{_fmt(left)} {item.get('pkg_unit') or ''} left".replace("  ", " ") + extra
+            return f"{_left(left)} {item.get('pkg_unit') or ''} left".replace("  ", " ") + extra
         return f"{_fmt(q)} {plural(u, q)}"
     if k in ("weight", "volume"):
         return f"{_fmt(q)} {u}"
