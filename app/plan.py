@@ -14,7 +14,7 @@ import tempfile
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import core, db
+from . import core, db, units
 from .claude import extract_json, run_claude
 from .config import Settings
 
@@ -212,7 +212,7 @@ def set_day(conn, day: str, *, meal_id: int | None = None, title: str | None = N
             note: str | None = None, why: str | None = None) -> dict:
     """Plan one day: a known meal (meal_id), a takeout place, or anything typed (title)."""
     day = _day(day)
-    undo_usage(conn, day)                              # a changed plan means whatever was taken out wasn't (or isn't) used
+    undo_usage(conn, day, skip=False)                  # a changed plan means whatever was taken out wasn't (or isn't) used
     meal = core.get_family_meal(conn, meal_id) if meal_id else None
     if meal_id and meal is None:
         raise core.PantryError("no such meal")
@@ -226,7 +226,7 @@ def set_day(conn, day: str, *, meal_id: int | None = None, title: str | None = N
     kind = kind if kind in ("meal", "takeout", "custom") else "custom"
     conn.execute("INSERT INTO plan_days(day,meal_id,title,kind,note,why,updated_at) VALUES(?,?,?,?,?,?,?) "
                  "ON CONFLICT(day) DO UPDATE SET meal_id=excluded.meal_id, title=excluded.title, kind=excluded.kind, "
-                 "note=excluded.note, why=excluded.why, updated_at=excluded.updated_at",
+                 "note=excluded.note, why=excluded.why, updated_at=excluded.updated_at, skipped_at=NULL",
                  (day, meal["id"] if meal else None, title, kind, core._note(note), (why or None) and why[:200], core.now()))
     sync_list(conn, day)
     return day_view(conn, day)
@@ -245,66 +245,256 @@ def clear_day(conn, day: str) -> bool:
 # ------------------------------------------------- cooking takes things out of the pantry
 
 USE_AFTER_HOUR = 20                                # dinner is done by 8 PM: from then on a planned meal counts as made
+HOME_TZ = ZoneInfo("America/New_York")
 
 
-def apply_usage(conn, day: str) -> list[dict]:
-    """The planned meal was made: take the amounts it calls for out of the pantry (only ingredients with a weight or
-    volume, like '3 pounds spaghetti sauce', that the pantry covers in measured amounts). Once per day."""
-    day = _day(day)
-    row = _row(conn, day)
-    if row is None or row["kind"] == "takeout" or row.get("used_at"):
-        return []
-    meal = core.get_family_meal(conn, row["meal_id"]) if row["meal_id"] else None
+def take_ingredients(conn, cook_id: int, day: str, meal: dict | None) -> list[dict]:
+    """Take what the recipe calls for out of the pantry: every line with an amount the pantry can measure ('3 pounds
+    spaghetti sauce', '1 box spaghetti', '2 eggs'). Lines without an amount, or that the pantry can't measure, are
+    left for the family to tick (the check-in) instead of guessed."""
     done = []
-    for ing in main_ingredients(meal):
-        need, _ = core.split_amount(ing)
-        if need is None:
+    for ing in (meal or {}).get("ingredients", []):
+        need = units.parse(ing)
+        if need.num is None:
             continue
-        have = [(i, core.to_ounces(i["qty_num"], i["qty_unit"])) for i in core.match_items(conn, [ing])]
-        if not have or any(oz is None for _, oz in have) or sum(oz for _, oz in have) < need * 0.95:
+        hits = [i for i in core.match_items(conn, [ing]) if i["qty_num"]]
+        holds = [(i, units.amount_in(i, need)) for i in hits]
+        if not holds or any(h is None for _, h in holds) or sum(h for _, h in holds) < need.num * 0.95:
             continue                               # can't measure it, or there isn't enough: leave the pantry alone
-        left = need
-        for item, oz in sorted(have, key=lambda t: t[0]["id"]):
-            take = min(oz, left)
-            if take <= 0:
-                continue
-            per_unit = oz / item["qty_num"]
-            after = max(0.0, round(item["qty_num"] - take / per_unit, 2))
-            conn.execute("INSERT INTO plan_use(day,item_id,ingredient,qty_before,qty_after,unit,was_status,was_location) VALUES(?,?,?,?,?,?,?,?)",
-                         (day, item["id"], ing, item["qty_num"], after, item["qty_unit"], item["status"], item["location"]))
+        left = need.num
+        for item, h in sorted(holds, key=lambda t: t[0]["id"]):
+            if left <= 1e-6 or not h:
+                break
+            after, used = units.take(item, units.Amount(left, need.unit, need.rest, need.size_num, need.size_unit))
+            conn.execute("INSERT INTO plan_use(day,item_id,ingredient,qty_before,qty_after,unit,was_status,was_location,cook_id) "
+                         "VALUES(?,?,?,?,?,?,?,?,?)",
+                         (day, item["id"], ing, item["qty_num"], after, item["qty_unit"], item["status"], item["location"], cook_id))
             core.update_item(conn, item["id"], qty_num=after)
-            if after * per_unit < 0.5:             # under half an ounce is empty
+            if h - used <= max(0.02 * h, 1e-6):     # nothing left worth counting: it's used up
                 core.bulk_update(conn, [item["id"]], action="used")
             elif item["location"] != "fridge" and core.goes_in_fridge_when_opened(conn, item):
                 core.bulk_update(conn, [item["id"]], location="fridge", action="move")        # opened sauce lives in the fridge
-            left -= take
+            left -= used
             done.append({"item": item["name"], "ingredient": ing, "before": item["qty_num"], "after": after, "unit": item["qty_unit"]})
-            if left <= 0.01:
-                break
-    conn.execute("UPDATE plan_days SET used_at=? WHERE day=?", (core.now(), day))
-    sync_list(conn, day)                           # made: whatever the list still had for it isn't needed any more
     return done
 
 
-def undo_usage(conn, day: str) -> int:
-    """Put back what apply_usage took (the plan changed, or it wasn't made after all)."""
+def cook_row(conn, cook_id: int) -> dict | None:
+    r = conn.execute("SELECT * FROM meals_cooked WHERE id=?", (cook_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def day_cook(conn, day: str) -> dict | None:
+    """The made-dinner row for a planned day, if it was made."""
+    r = conn.execute("SELECT * FROM meals_cooked WHERE day=? AND plan_day=1 AND undone_at IS NULL ORDER BY id DESC LIMIT 1",
+                     (day,)).fetchone()
+    return dict(r) if r else None
+
+
+def mark_made(conn, day: str, *, by: str | None = None, auto: bool = False) -> dict:
+    """The planned dinner was made (or ordered). The one path for the button, the chat and the 8 PM step: it logs the
+    dinner, takes its amounts out of the pantry and takes its lines off the shopping list. Once per day."""
     day = _day(day)
-    rows = conn.execute("SELECT * FROM plan_use WHERE day=? ORDER BY id DESC", (day,)).fetchall()
+    row = _row(conn, day)
+    if row is None:
+        raise core.PantryError("nothing planned that day")
+    if row.get("used_at"):
+        ev = day_cook(conn, day)
+        return {"used": [], "cook_id": ev["id"] if ev else None}
+    meal = core.get_family_meal(conn, row["meal_id"]) if row["meal_id"] else None
+    ev = core.log_cooked(conn, row["title"], day=day, meal_id=row["meal_id"], plan_day=True, by=by, auto=auto)
+    used = [] if row["kind"] == "takeout" else take_ingredients(conn, ev["id"], day, meal)
+    conn.execute("UPDATE plan_days SET used_at=?, skipped_at=NULL WHERE day=?", (core.now(), day))
+    sync_list(conn, day)                           # made: whatever the list still had for it isn't needed any more
+    return {"used": used, "cook_id": ev["id"]}
+
+
+def made_other(conn, *, meal_id: int | None = None, name: str | None = None, by: str | None = None,
+               day: str | None = None) -> dict:
+    """Something made that wasn't the planned dinner (Elizabeth's Sunday cookies). Its recipe comes out of the pantry
+    the same way; the dinner plan is left alone."""
+    meal = core.get_family_meal(conn, meal_id) if meal_id else (core.find_family_meal(conn, name) if name else None)
+    if meal_id and meal is None:
+        raise core.PantryError("no such meal")
+    title = meal["name"] if meal else " ".join((name or "").split())
+    if not title:
+        raise core.PantryError("say what you made")
+    day = _day(day) if day else core.local_today()
+    ev = core.log_cooked(conn, title, day=day, meal_id=meal["id"] if meal else None, by=by)
+    used = take_ingredients(conn, ev["id"], day, meal) if meal and meal["kind"] != "takeout" else []
+    return {"used": used, "cook_id": ev["id"]}
+
+
+def apply_usage(conn, day: str) -> list[dict]:
+    """The planned home-cooked meal was made: mark_made, returning what came out of the pantry (takeout: nothing)."""
+    row = _row(conn, _day(day))
+    if row is None or row["kind"] == "takeout" or row.get("used_at"):
+        return []
+    return mark_made(conn, day)["used"]
+
+
+def _put_back(conn, r) -> None:
+    """Undo one pantry change: add back what was taken (so an amount edited since then isn't lost), un-use it, and move
+    an opened jar back where it lived."""
+    item = core.get_item(conn, r["item_id"])
+    if item is None:
+        return
+    delta = (r["qty_before"] or 0) - (r["qty_after"] or 0)
+    qty = item["qty_num"] + delta if item["qty_num"] is not None else r["qty_before"]
+    status = r["was_status"] if item["status"] in ("used", "removed") and r["was_status"] == "active" else item["status"]
+    loc = r["was_location"] if r["was_location"] and item["location"] == "fridge" else item["location"]
+    conn.execute("UPDATE items SET qty_num=?, status=?, location=?, updated_at=? WHERE id=?",
+                 (round(qty, 3) if qty is not None else None, status, loc, core.now(), r["item_id"]))
+
+
+def undo_cook(conn, cook_id: int, *, skip: bool = True) -> int:
+    """It wasn't made after all: put back everything it took out. A planned day goes back to not made; skip=True also
+    tells the 8 PM step to leave that day alone."""
+    ev = cook_row(conn, cook_id)
+    if ev is None or ev["undone_at"]:
+        return 0
+    rows = conn.execute("SELECT * FROM plan_use WHERE cook_id=? ORDER BY id DESC", (cook_id,)).fetchall()
     for r in rows:
-        conn.execute("UPDATE items SET qty_num=?, status=?, location=COALESCE(?, location), updated_at=? WHERE id=?",
-                     (r["qty_before"], r["was_status"], r["was_location"], core.now(), r["item_id"]))
-    conn.execute("DELETE FROM plan_use WHERE day=?", (day,))
-    conn.execute("UPDATE plan_days SET used_at=NULL WHERE day=?", (day,))
+        _put_back(conn, r)
+    conn.execute("DELETE FROM plan_use WHERE cook_id=?", (cook_id,))
+    conn.execute("UPDATE meals_cooked SET undone_at=? WHERE id=?", (core.now(), cook_id))
+    if ev["plan_day"] and ev["day"]:
+        conn.execute("UPDATE plan_days SET used_at=NULL, skipped_at=? WHERE day=?", (core.now() if skip else None, ev["day"]))
+        sync_list(conn, ev["day"])
     return len(rows)
 
 
-def apply_due(conn, now_local: datetime | None = None) -> None:
-    """Called whenever the plan, list or pantry is read: planned meals whose evening has come are marked made."""
-    now_local = now_local or datetime.now(ZoneInfo("America/New_York"))
+def undo_usage(conn, day: str, *, skip: bool = True) -> int:
+    """Put back what a made day took (the plan changed, or it wasn't made after all)."""
+    day = _day(day)
+    ev = day_cook(conn, day)
+    n = undo_cook(conn, ev["id"], skip=skip) if ev else 0
+    conn.execute("UPDATE plan_days SET used_at=NULL WHERE day=?", (day,))
+    return n
+
+
+def restore_use(conn, use_id: int) -> dict | None:
+    """Put back one thing a made meal took (the noodles really did run out, the sauce didn't)."""
+    r = conn.execute("SELECT * FROM plan_use WHERE id=?", (use_id,)).fetchone()
+    if r is None:
+        return None
+    _put_back(conn, r)
+    conn.execute("DELETE FROM plan_use WHERE id=?", (use_id,))
+    return core.get_item(conn, r["item_id"])
+
+
+def mark_ran_out(conn, cook_id: int, ids: list[int]) -> int:
+    """Ticked in the check-in: these ran out making it. Kept with the meal so 'Put it all back' undoes them too."""
+    ev = cook_row(conn, cook_id)
+    if ev is None or ev["undone_at"]:
+        raise core.PantryError("that meal isn't marked made")
+    n = 0
+    for iid in [int(i) for i in ids][:60]:
+        item = core.get_item(conn, iid)
+        if item is None or item["status"] != "active":
+            continue
+        conn.execute("INSERT INTO plan_use(day,item_id,ingredient,qty_before,qty_after,unit,was_status,was_location,cook_id) "
+                     "VALUES(?,?,?,?,?,?,?,?,?)", (ev["day"] or core.local_today(), iid, "ran out", item["qty_num"], item["qty_num"],
+                                                    item["qty_unit"], "active", None, cook_id))
+        core.bulk_update(conn, [iid], action="used")
+        n += 1
+    return n
+
+
+def mark_reviewed(conn, cook_id: int) -> None:
+    conn.execute("UPDATE meals_cooked SET reviewed_at=? WHERE id=? AND reviewed_at IS NULL", (core.now(), cook_id))
+
+
+def cook_view(conn, cook_id: int) -> dict | None:
+    """Everything the after-dinner check-in shows: what came out of the pantry, what the recipe uses that wasn't taken
+    (tick it if it ran out), recipe lines with no amount yet, and how it went."""
+    ev = cook_row(conn, cook_id)
+    if ev is None:
+        return None
+    meal = core.get_family_meal(conn, ev["meal_id"]) if ev["meal_id"] else None
+    used = []
+    for r in conn.execute("SELECT u.*, i.name, i.location, i.status, i.qty_unit AS now_unit, i.pkg_size, i.pkg_unit "
+                          "FROM plan_use u JOIN items i ON i.id=u.item_id WHERE u.cook_id=? ORDER BY u.id", (cook_id,)):
+        u = dict(r)
+        shape = {"qty_unit": u["unit"], "pkg_size": u["pkg_size"], "pkg_unit": u["pkg_unit"]}
+        u["before_text"] = units.describe({**shape, "qty_num": u["qty_before"]})
+        u["after_text"] = "all gone" if u["status"] in ("used", "removed") else units.describe({**shape, "qty_num": u["qty_after"]})
+        u["ran_out"] = u["ingredient"] == "ran out"
+        used.append(u)
+    taken = {u["item_id"] for u in used}
+    cands, lines = [], []
+    for line in (meal or {}).get("ingredients", []):
+        hits = [i for i in core.match_items(conn, [line]) if i["id"] not in taken]
+        need = units.parse(line)
+        for i in hits:
+            if i["id"] not in {c["id"] for c in cands}:
+                cands.append({**i, "ingredient": line, "measured": core.measured(i)})
+        if hits and need.num is None and not is_staple(need.rest):
+            lines.append({"line": line, "item": hits[0]["name"], "unit": units.canon(hits[0]["qty_unit"])})
+    rating = conn.execute("SELECT rating FROM meal_ratings WHERE meal_id=? AND day=?", (ev["meal_id"], ev["day"])).fetchone() \
+        if ev["meal_id"] else None
+    plan_row = _row(conn, ev["day"]) if ev["plan_day"] and ev["day"] else None
+    return {**ev, "auto": bool(ev["auto"]), "plan_day": bool(ev["plan_day"]), "used": used, "candidates": cands,
+            "no_amount": lines, "kind": meal["kind"] if meal else ("takeout" if plan_row and plan_row["kind"] == "takeout" else "custom"),
+            "effort": meal["effort"] if meal else None, "rating": rating[0] if rating else None,
+            "note": plan_row["note"] if plan_row else None}
+
+
+def to_review(conn, now_local: datetime | None = None) -> dict | None:
+    """The latest dinner the 8 PM step marked made by itself that nobody has checked yet (last 3 days)."""
+    today = (now_local or datetime.now(HOME_TZ)).date()
+    r = conn.execute("SELECT * FROM meals_cooked WHERE auto=1 AND reviewed_at IS NULL AND undone_at IS NULL AND day>=? "
+                     "ORDER BY day DESC, id DESC LIMIT 1", ((today - timedelta(days=3)).isoformat(),)).fetchone()
+    return dict(r) if r else None
+
+
+def trash(conn) -> dict:
+    """The garbage can in two parts: meals (each made meal with everything it took out, restorable together) and items
+    removed or used up by hand."""
+    cutoff = (datetime.now(HOME_TZ) - timedelta(days=core.TRASH_DAYS)).date().isoformat()
+    meals, in_meals = [], set()
+    for ev in conn.execute("SELECT id FROM meals_cooked WHERE undone_at IS NULL AND day>=? AND EXISTS "
+                           "(SELECT 1 FROM plan_use u WHERE u.cook_id=meals_cooked.id) ORDER BY day DESC, id DESC LIMIT 40",
+                           (cutoff,)).fetchall():
+        v = cook_view(conn, ev["id"])
+        meals.append({k: v[k] for k in ("id", "name", "day", "made_by", "auto", "plan_day", "used")})
+        in_meals |= {u["item_id"] for u in v["used"] if u["status"] in ("used", "removed")}
+    items = [i for i in core.trash_items(conn) if i["id"] not in in_meals]
+    return {"meals": meals, "items": items, "days": core.TRASH_DAYS}
+
+
+def apply_due(conn, now_local: datetime | None = None) -> list[str]:
+    """Planned meals whose evening has come (8 PM) are marked made by themselves, unless someone said they weren't.
+    Run by the timer every few minutes, and whenever the plan, list or pantry is read. Returns the days it marked."""
+    now_local = now_local or datetime.now(HOME_TZ)
     today = now_local.date().isoformat()
-    for r in conn.execute("SELECT day FROM plan_days WHERE used_at IS NULL AND kind='meal' AND day<=?", (today,)).fetchall():
+    done = []
+    for r in conn.execute("SELECT day FROM plan_days WHERE used_at IS NULL AND skipped_at IS NULL AND kind='meal' AND day<=?",
+                          (today,)).fetchall():
         if r["day"] < today or now_local.hour >= USE_AFTER_HOUR:
-            apply_usage(conn, r["day"])
+            mark_made(conn, r["day"], auto=True)
+            done.append(r["day"])
+    return done
+
+
+def reminder_due(conn, remind_at: str, now_local: datetime | None = None) -> dict | None:
+    """Tonight's planned home-cooked dinner, if it's reminder time (before 8 PM), nobody has answered yet and the
+    reminder hasn't gone out."""
+    now_local = now_local or datetime.now(HOME_TZ)
+    try:
+        hh, mm = (int(x) for x in remind_at.split(":"))
+    except ValueError:
+        hh, mm = 18, 30
+    if (now_local.hour, now_local.minute) < (hh, mm) or now_local.hour >= USE_AFTER_HOUR:
+        return None
+    row = _row(conn, now_local.date().isoformat())
+    if row is None or row["kind"] != "meal" or row.get("used_at") or row.get("skipped_at") or row.get("reminded_at"):
+        return None
+    return row
+
+
+def mark_reminded(conn, day: str) -> None:
+    conn.execute("UPDATE plan_days SET reminded_at=? WHERE day=?", (core.now(), day))
 
 
 # ------------------------------------------- "make it easier" and "how was it?"
@@ -408,12 +598,14 @@ def day_view(conn, day: str) -> dict:
     row = _row(conn, day)
     have, missing, swaps = needs(conn, row)
     meal = core.get_family_meal(conn, row["meal_id"]) if row and row["meal_id"] else None
-    used = [dict(r) for r in conn.execute(
-        "SELECT u.ingredient, u.qty_before, u.qty_after, u.unit, u.was_location, i.name, i.location FROM plan_use u JOIN items i ON i.id=u.item_id WHERE u.day=? ORDER BY u.id", (day,))]
     made = bool(row and row.get("used_at"))
+    ev = day_cook(conn, day) if made else None
+    used = cook_view(conn, ev["id"])["used"] if ev else []
     rated = conn.execute("SELECT rating FROM meal_ratings WHERE meal_id=? AND day=?", (row["meal_id"], day)).fetchone() if row and row["meal_id"] else None
     return {"day": day, "weekday": label(day), "plan": row, "have": have, "missing": missing, "swaps": swaps,
             "ingredients": main_ingredients(meal), "made": made, "used": used,
+            "cook_id": ev["id"] if ev else None, "auto": bool(ev and ev["auto"]), "reviewed": bool(ev and ev["reviewed_at"]),
+            "made_by": ev["made_by"] if ev else None, "skipped": bool(row and row.get("skipped_at")),
             "effort": meal["effort"] if meal else None, "rating": rated["rating"] if rated else None}
 
 
@@ -440,7 +632,7 @@ def week(conn, days: list[str]) -> dict:
             titles.setdefault(d["plan"]["title"].lower(), []).append(d["weekday"])
     warnings += [f"{next(d['plan']['title'] for d in out if d['plan'] and d['plan']['title'].lower() == k)} is planned twice "
                  f"({', '.join(v)}). Change one so it isn't repeated." for k, v in titles.items() if len(v) > 1]
-    return {"days": out, "warnings": warnings, "fixed": fixed_days(conn), "to_rate": to_rate(conn)}
+    return {"days": out, "warnings": warnings, "fixed": fixed_days(conn), "to_rate": to_rate(conn), "to_review": to_review(conn)}
 
 
 # ------------------------------------------------------------ planning

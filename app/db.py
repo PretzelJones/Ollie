@@ -203,6 +203,23 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     created_at TEXT NOT NULL
 );
 
+-- Phones that asked for the dinner reminder (Web Push).
+CREATE TABLE IF NOT EXISTS push_subs (
+    endpoint   TEXT PRIMARY KEY,
+    p256dh     TEXT NOT NULL,
+    auth       TEXT NOT NULL,
+    who        TEXT,
+    created_at TEXT NOT NULL,
+    last_ok    TEXT,
+    fails      INTEGER NOT NULL DEFAULT 0
+);
+
+-- Questions the family said not to ask again ("Needs info" -> Skip).
+CREATE TABLE IF NOT EXISTS needs_skip (
+    key        TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS usage_log (
     id            INTEGER PRIMARY KEY,
     ts            TEXT NOT NULL,
@@ -242,3 +259,49 @@ def _migrate(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(plan_days)")}
     if "used_at" not in cols:
         conn.execute("ALTER TABLE plan_days ADD COLUMN used_at TEXT")             # when the pantry was told the meal was made
+    if "skipped_at" not in cols:
+        conn.execute("ALTER TABLE plan_days ADD COLUMN skipped_at TEXT")          # "not made": 8 PM leaves it alone
+        conn.execute("ALTER TABLE plan_days ADD COLUMN reminded_at TEXT")         # the evening reminder went out
+    # Generic names: 'Spaghetti' with the brand beside it, and how much one package holds.
+    for table in ("items", "pending_items"):
+        cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        if "brand" not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN brand TEXT")
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN pkg_size REAL")         # one package holds pkg_size pkg_unit
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN pkg_unit TEXT")
+            if table == "items":
+                _rekey(conn)
+    # Every made meal is one meals_cooked row; what it took out of the pantry hangs off it (plan_use.cook_id).
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(meals_cooked)")}
+    if "day" not in cols:
+        for col in ("day TEXT", "meal_id INTEGER", "plan_day INTEGER NOT NULL DEFAULT 0", "made_by TEXT",
+                    "auto INTEGER NOT NULL DEFAULT 0", "reviewed_at TEXT", "undone_at TEXT"):
+            conn.execute(f"ALTER TABLE meals_cooked ADD COLUMN {col}")
+        conn.execute("UPDATE meals_cooked SET reviewed_at=cooked_at")             # history before this counts as checked
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(plan_use)")}
+    if "cook_id" not in cols:
+        conn.execute("ALTER TABLE plan_use ADD COLUMN cook_id INTEGER REFERENCES meals_cooked(id) ON DELETE CASCADE")
+        _link_cooked(conn)
+
+
+def _rekey(conn: sqlite3.Connection) -> None:
+    """Keys once dropped accented letters ('Ragú' -> 'rag'); recompute them the new way."""
+    from .core import normalize_key
+    for table in ("items", "shopping_items", "staples"):
+        for r in conn.execute(f"SELECT id, name FROM {table}").fetchall():
+            conn.execute(f"UPDATE {table} SET key=? WHERE id=?", (normalize_key(r[1]), r[0]))
+
+
+def _link_cooked(conn: sqlite3.Connection) -> None:
+    """Made plan days from before meals_cooked held them: give each one a row and hang its pantry changes on it."""
+    for d in conn.execute("SELECT * FROM plan_days WHERE used_at IS NOT NULL").fetchall():
+        hit = conn.execute("SELECT id FROM meals_cooked WHERE day IS NULL AND name=? COLLATE NOCASE AND substr(cooked_at,1,10) "
+                           "BETWEEN ? AND date(?, '+1 day') ORDER BY id LIMIT 1", (d["title"], d["day"], d["day"])).fetchone()
+        if hit:
+            cid = hit[0]
+            conn.execute("UPDATE meals_cooked SET day=?, meal_id=?, plan_day=1 WHERE id=?", (d["day"], d["meal_id"], cid))
+        else:
+            cid = conn.execute("INSERT INTO meals_cooked(name,cooked_at,day,meal_id,plan_day,reviewed_at) VALUES(?,?,?,?,1,?)",
+                               (d["title"], d["used_at"], d["day"], d["meal_id"], d["used_at"])).lastrowid
+        conn.execute("UPDATE plan_use SET cook_id=? WHERE day=? AND cook_id IS NULL", (cid, d["day"]))
+    conn.execute("DELETE FROM plan_use WHERE cook_id IS NULL")                   # left over from days no longer made

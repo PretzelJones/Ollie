@@ -4,11 +4,11 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import unicodedata
 from datetime import date, datetime, timedelta, timezone
-from fractions import Fraction
 from zoneinfo import ZoneInfo
 
-from . import sections
+from . import sections, units
 from .config import KINDS, LOCATIONS
 
 
@@ -24,9 +24,14 @@ def ago(seconds: int) -> str:
     return datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def plain(text: str) -> str:
+    """Lower case without accents: 'Ragú' -> 'ragu' (not 'rag')."""
+    return "".join(c for c in unicodedata.normalize("NFKD", text or "") if not unicodedata.combining(c)).lower()
+
+
 def normalize_key(name: str) -> str:
     """Lower-case, letters and digits only, light singularisation, so 'Eggs' and 'egg' match."""
-    words = re.sub(r"[^a-z0-9 ]+", " ", name.lower()).split()
+    words = re.sub(r"[^a-z0-9 ]+", " ", plain(name)).split()
     if not words:
         return ""
     last = words[-1]
@@ -66,38 +71,143 @@ def row(r: sqlite3.Row | None) -> dict | None:
 
 # ---------------------------------------------------------------- items
 
+def _item(r) -> dict | None:
+    if r is None:
+        return None
+    i = dict(r)
+    i["amount_text"] = units.describe(i)
+    return i
+
+
 def list_items(conn, *, location: str | None = None, q: str | None = None, limit: int = 500) -> list[dict]:
     sql, args = "SELECT * FROM items WHERE status='active'", []
     if location:
         sql += " AND location=?"
         args.append(_check_location(location))
     if q:
-        sql += " AND key LIKE ?"
-        args.append(f"%{normalize_key(q) or q.lower()}%")
+        # every word of the search, in any order, in the name or the brand ('ragu', 'sauce pasta', 'tomatoes')
+        for w in normalize_key(q).split() or [q.lower()]:
+            w = w[:-1] if w.endswith("s") and len(w) > 3 else w
+            sql += " AND (key LIKE ? OR lower(COALESCE(brand,'')) LIKE ?)"
+            args += [f"%{w}%", f"%{w}%"]
     sql += " ORDER BY location, name COLLATE NOCASE LIMIT ?"
     args.append(max(1, min(limit, 2000)))
-    return [dict(r) for r in conn.execute(sql, args)]
+    return [_item(r) for r in conn.execute(sql, args)]
 
 
 def get_item(conn, item_id: int) -> dict | None:
-    return row(conn.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone())
+    return _item(conn.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone())
+
+
+def _brand(v) -> str | None:
+    v = " ".join(str(v).split())[:80] if v else None
+    return v or None
+
+
+def _size(v) -> float | None:
+    try:
+        v = float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        raise PantryError("size must be a number")
+    return v if v and v > 0 else None
 
 
 def add_item(conn, *, name: str, location: str, qty_num: float | None = None, qty_unit: str | None = None,
              qty_note: str | None = None, category: str | None = None, use_by: str | None = None,
-             purchased_at: str | None = None, confidence: float = 1.0, source: str = "manual") -> dict:
+             purchased_at: str | None = None, confidence: float = 1.0, source: str = "manual",
+             brand: str | None = None, pkg_size: float | None = None, pkg_unit: str | None = None) -> dict:
     name = _clean_name(name)
     location = _check_location(location)
+    pkg_size = _size(pkg_size)
     ts = now()
     cur = conn.execute(
         "INSERT INTO items(name,key,category,qty_num,qty_unit,qty_note,location,purchased_at,use_by,confidence,"
-        "source,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'active',?,?)",
-        (name, normalize_key(name), category, qty_num, qty_unit, _note(qty_note), location, purchased_at, use_by,
-         confidence, source, ts, ts))
+        "source,status,created_at,updated_at,brand,pkg_size,pkg_unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?)",
+        (name, normalize_key(name), category, qty_num, units.canon(qty_unit), _note(qty_note), location, purchased_at, use_by,
+         confidence, source, ts, ts, _brand(brand), pkg_size, units.canon(pkg_unit) if pkg_size else None))
     return get_item(conn, cur.lastrowid)
 
 
-_ITEM_FIELDS = ("name", "category", "qty_num", "qty_unit", "qty_note", "location", "purchased_at", "use_by", "confidence")
+def _brands(old: str | None, new: str | None) -> str | None:
+    """'Great Value' + 'Barilla' -> 'Great Value, Barilla' (each brand once, short)."""
+    out = []
+    for b in (old or "").split(", ") + (new or "").split(", "):
+        b = b.strip()
+        if b and b.lower() not in {x.lower() for x in out}:
+            out.append(b)
+    return _brand(", ".join(out))
+
+
+def _combined(e: dict, n: float, unit: str | None, size: float | None, size_unit: str | None) -> dict | None:
+    """Fields for an item that gets `n unit` more of the same thing (a receipt, a shopping trip, a manual add).
+    None when the two amounts can't be added up."""
+    eq, eu, ek = e["qty_num"], units.canon(e["qty_unit"]), units.kind(e["qty_unit"])
+    nu, nk = units.canon(unit), units.kind(unit)
+    if eq is None:
+        return {"qty_num": n, "qty_unit": nu or eu, **({"pkg_size": size, "pkg_unit": size_unit} if size else {})}
+    if (ek == "package" or eu is None) and (nk == "package" or nu is None):
+        out = {"qty_num": eq + n, "qty_unit": eu or nu}
+        es, eu2 = e.get("pkg_size"), e.get("pkg_unit")
+        if size and not es:
+            out.update(pkg_size=size, pkg_unit=size_unit)
+        elif size and es and units.kind(size_unit) == units.kind(eu2):
+            a, b = units.to_base(es, eu2), units.to_base(size, size_unit)
+            if a and b and abs(a - b) > 0.01:                  # a 16 oz box and a 12 oz box: 2 boxes of 14 oz
+                out["pkg_size"] = round((eq * a + n * b) / (eq + n) / units.to_base(1, eu2), 2)
+        return out
+    if ek in ("weight", "volume"):
+        add = units.to_base(n, nu) if nk in ("weight", "volume") else (n * units.to_base(size, size_unit) if size and nk == "package" else None)
+        frm = nk if nk in ("weight", "volume") else units.kind(size_unit)
+        add = units.convert(add, frm, ek, e["name"]) if add is not None and frm else None
+        return {"qty_num": round(eq + add / units.to_base(1, eu), 3)} if add is not None else None
+    if ek == "count" and nk in ("count", None) and (nu is None or nu == eu or nu == "ct"):
+        return {"qty_num": eq + n}
+    return None
+
+
+def add_or_merge(conn, *, name: str, location: str, mode: str = "add", qty_num: float | None = None,
+                 qty_unit: str | None = None, pkg_size: float | None = None, pkg_unit: str | None = None,
+                 brand: str | None = None, qty_note: str | None = None, source: str = "manual",
+                 confidence: float = 1.0, purchased_at: str | None = None, use_by: str | None = None) -> tuple[dict, bool]:
+    """The one way things enter the pantry. The same food in the same place is one row: mode 'add' (bought more:
+    receipt, shopping trip, typed in) adds to its amount, mode 'set' (a shelf photo is a recount) replaces it.
+    Returns (item, merged)."""
+    location = _check_location(location)
+    pkg_size = _size(pkg_size)
+    pkg_unit = units.canon(pkg_unit) if pkg_size else None
+    existing = find_match(conn, name, location)
+    if existing is None:
+        return add_item(conn, name=name, location=location, qty_num=qty_num, qty_unit=qty_unit, qty_note=qty_note,
+                        source=source, confidence=confidence, purchased_at=purchased_at, use_by=use_by, brand=brand,
+                        pkg_size=pkg_size, pkg_unit=pkg_unit), False
+    fields: dict = {"brand": _brands(existing.get("brand"), brand)}
+    if qty_num is not None:
+        if mode == "set":
+            fields.update(qty_num=qty_num, qty_unit=units.canon(qty_unit) or existing["qty_unit"])
+            if pkg_size:
+                fields.update(pkg_size=pkg_size, pkg_unit=pkg_unit)
+        else:
+            both = _combined(existing, qty_num, qty_unit, pkg_size, pkg_unit)
+            if both is not None:
+                fields.update(both)
+            else:
+                fields["qty_note"] = f"plus {units.describe({'qty_num': qty_num, 'qty_unit': qty_unit, 'pkg_size': pkg_size, 'pkg_unit': pkg_unit})} bought {now()[:10]}"
+    elif mode == "add" and units.kind(existing["qty_unit"]) in ("package", None) and existing["qty_num"] is not None:
+        fields["qty_num"] = existing["qty_num"] + 1               # "bought spaghetti": one more of whatever it comes in
+    if pkg_size and not existing.get("pkg_size") and "pkg_size" not in fields:
+        fields.update(pkg_size=pkg_size, pkg_unit=pkg_unit)
+    if qty_note and "qty_note" not in fields:
+        fields["qty_note"] = qty_note
+    if purchased_at:
+        fields["purchased_at"] = purchased_at
+    if use_by:
+        fields["use_by"] = use_by
+    fields["confidence"] = max(existing["confidence"] or 0, confidence)
+    return update_item(conn, existing["id"], **fields), True
+
+
+_ITEM_FIELDS = ("name", "category", "qty_num", "qty_unit", "qty_note", "location", "purchased_at", "use_by", "confidence",
+                "brand", "pkg_size", "pkg_unit")
 
 
 def update_item(conn, item_id: int, **fields) -> dict | None:
@@ -116,6 +226,12 @@ def update_item(conn, item_id: int, **fields) -> dict | None:
             v = _check_location(v)
         if k == "qty_note":
             v = _note(v)
+        if k in ("qty_unit", "pkg_unit"):
+            v = units.canon(v)
+        if k == "pkg_size":
+            v = _size(v)
+        if k == "brand":
+            v = _brand(v)
         sets.append(f"{k}=?")
         args.append(v)
     if sets:
@@ -169,18 +285,41 @@ def bulk_update(conn, ids: list[int], *, location: str | None = None, action: st
 
 _QTY_UNITS = {"lb", "pound", "oz", "ounce", "cup", "can", "jar", "package", "pkg", "box", "bag", "bottle", "tbsp", "tsp",
               "tablespoon", "teaspoon", "clove", "stick", "loaf", "dozen", "gallon", "quart", "pint", "of", "a", "an"}
-_PASTA = {"spaghetti", "penne", "rotini", "macaroni", "shell", "ziti", "lasagna", "linguine", "fettuccine", "noodle", "pasta"}
+_SHAPES = {"spaghetti", "penne", "rotini", "macaroni", "shell", "ziti", "lasagna", "linguine", "fettuccine", "rigatoni",
+           "elbow", "bowtie", "farfalle", "angel", "orzo", "ditalini", "tortellini", "ravioli", "manicotti"}
+_PASTA = _SHAPES | {"noodle", "pasta"}
 # Things the family calls by different names: an ingredient that is exactly one of these matches an item holding any of them.
 _SAME = [
     {"spaghetti sauce", "pasta sauce", "marinara", "marinara sauce", "red sauce", "tomato sauce", "ragu", "prego"},
     {"garlic bread", "garlic toast", "texas toast"},
     {"pasta", "noodle"},                                          # a bare "pasta" is any shape
+    {"chicken broth", "chicken stock"}, {"beef broth", "beef stock"}, {"vegetable broth", "vegetable stock"},
+    {"pie crust", "pie shell"}, {"cream cheese", "neufchatel"}, {"powdered sugar", "confectioners sugar"},
+    {"green onion", "scallion"},
 ]
+# Words a recipe adds that don't change what you buy ('2 large eggs', 'all-purpose flour', 'frozen french fries').
+_OPTIONAL = {"large", "medium", "small", "fresh", "frozen", "jarred", "boxed", "bagged", "all", "purpose", "granulated",
+             "unsalted", "salted", "semisweet", "light", "dark", "packed", "softened", "melted", "chopped", "minced",
+             "sliced", "beaten", "cooked", "peeled", "cubed", "grated", "lean", "boneless", "skinless", "extra", "virgin",
+             "whole", "plain", "regular", "original", "pure"}
+_STOP = {"and", "with", "of", "the", "a", "an", "in", "or", "for", "to"}
+# An item with one of these words is a different food from the plain ingredient ('tomatoes' is not tomato soup, 'milk' is
+# not malted milk, 'garlic' is not garlic powder), unless the recipe line says that word too.
+_PRODUCT = {"soup", "crumb", "fry", "fries", "chip", "powder", "salt", "mix", "sauce", "paste", "juice", "ketchup", "dressing",
+            "seasoning", "spice", "broth", "stock", "bar", "cracker", "cookie", "cereal", "kit", "syrup", "glaze", "dip",
+            "candy", "pie", "cake", "muffin", "gravy", "vinegar", "oil", "extract", "flake", "bouillon", "stuffing",
+            "pudding", "gelatin", "sweetener", "drink", "soda", "tea", "coffee", "creamer", "yogurt", "ice", "jam", "jelly",
+            "salsa", "relish", "hash", "noodle", "pasta",
+            "evaporated", "malted", "powdered", "instant", "canned", "flavor", "flavored", "dessert"}
+_DIFFERENT_MILK = {"condensed", "chocolate", "almond", "oat", "coconut", "soy", "buttermilk"}
+_CHEESES = {"mozzarella", "parmesan", "cheddar", "ricotta", "colby", "jack", "provolone", "swiss", "feta", "american",
+            "monterey", "gouda", "romano", "asiago", "pepperjack", "muenster", "havarti", "brie"}
 
 
 def _tokens(text: str) -> list[str]:
     out = []
-    for w in re.sub(r"[^a-z0-9 ]+", " ", text.lower()).split():
+    t = plain(text).replace("semi-sweet", "semisweet").replace("breadcrumb", "bread crumb").replace("&", " and ")
+    for w in re.sub(r"[^a-z0-9 ]+", " ", t).split():
         if w.endswith("ies") and len(w) > 4:
             w = w[:-3] + "y"
         elif w.endswith(("xes", "ches", "shes", "oes")) and len(w) > 4:          # boxes, peaches, tomatoes
@@ -191,37 +330,63 @@ def _tokens(text: str) -> list[str]:
     return out
 
 
-def _ingredient_options(name: str) -> list[set[str]]:
-    """The word sets an item may contain to count as this ingredient ('3 pounds spaghetti sauce' -> pasta-sauce words;
-    'spaghetti noodles' -> just 'spaghetti')."""
-    words = _tokens(name)
+def _ingredient_spec(name: str) -> tuple[list[set[str]], set[str]]:
+    """(word sets an item may contain to count as this ingredient, words the item may have that would otherwise make it
+    a different food). '3 pounds spaghetti sauce' -> pasta-sauce words; 'spaghetti noodles' -> just 'spaghetti'."""
+    words = _tokens(units.parse(name).rest)
     while words and (words[0] in _QTY_UNITS or re.fullmatch(r"[\d./]+", words[0])):
         words.pop(0)
-    if len(words) > 1 and set(words) <= _PASTA:
+    said = set(words)
+    words = [w for w in words if w not in _STOP and w not in _OPTIONAL] or [w for w in words if w not in _STOP]
+    if set(words) & _SHAPES and len(words) > 1:
         words = [w for w in words if w not in ("noodle", "pasta")]
+    if "cheese" in words and set(words) & _CHEESES:
+        words = [w for w in words if w != "cheese"]               # 'parmesan cheese' is in a bag called 'Parmesan'
+    allowed = said | (_PASTA if said & _SHAPES else set())
     ws = set(words)
     if not ws:
-        return []
+        return [], allowed
     phrase = " ".join(words)
     for group in _SAME:
         if phrase in group or (len(words) == 1 and words[0] in group):
             alts = [set(_tokens(g)) for g in group]
             if group == _SAME[2]:
                 alts = [{w} for w in _PASTA]
-            return alts
-    return [ws]
+            return alts, allowed | {t for a in alts for t in a}
+    return [ws], allowed
+
+
+def _item_words(name: str) -> set[str]:
+    ws = set(_tokens(re.sub(r"\([^)]*\)", " ", name))) - _STOP           # '(canned)', '(in produce bag)' are notes
+    return ws - {"cheese"} if ws & _CHEESES else ws
+
+
+def _is(spec: tuple[list[set[str]], set[str]], words: set[str]) -> bool:
+    options, allowed = spec
+    if not any(o <= words for o in options):
+        return False
+    extra = words - allowed
+    if extra & _PRODUCT:
+        return False
+    return not ("milk" in words and "milk" in allowed and extra & _DIFFERENT_MILK)
+
+
+def ingredient_matches(ingredient: str, item_name: str) -> bool:
+    """Is this pantry item what the recipe line means? Every word of the ingredient is in the item's name, and the item
+    isn't a different food that happens to share a word ('tomatoes' vs tomato soup or ketchup, 'bread' vs bread crumbs)."""
+    return _is(_ingredient_spec(ingredient), _item_words(item_name))
 
 
 def match_items(conn, names: list[str]) -> list[dict]:
-    """Pantry items that a meal's ingredient names refer to: every word of the name appears in the item's name (plurals,
-    quantities like '3 pounds', and names like 'spaghetti noodles' / 'pasta sauce' are understood)."""
+    """Pantry items that a meal's ingredient names refer to (plurals, quantities like '3 pounds', and names like
+    'spaghetti noodles' / 'pasta sauce' are understood)."""
     items = list_items(conn, limit=2000)
-    toks = {i["id"]: set(_tokens(i["name"])) for i in items}
+    toks = {i["id"]: _item_words(i["name"]) for i in items}
     out, seen = [], set()
     for name in names[:30]:
-        options = _ingredient_options(name)
+        spec = _ingredient_spec(name)
         for i in items:
-            if i["id"] not in seen and any(o <= toks[i["id"]] for o in options):
+            if i["id"] not in seen and _is(spec, toks[i["id"]]):
                 out.append(i)
                 seen.add(i["id"])
     return out
@@ -229,57 +394,38 @@ def match_items(conn, names: list[str]) -> list[dict]:
 
 # ------------------------------------------------- amounts ("3 pounds spaghetti sauce" vs "4 lb in the pantry")
 
-# Weights and volumes in ounces (a rough common unit: good enough to tell 4 lb from 1 lb of sauce).
-_OZ = {"oz": 1, "ounce": 1, "floz": 1, "lb": 16, "pound": 16, "g": 0.03527, "gram": 0.03527, "kg": 35.27, "kilogram": 35.27,
-       "ml": 0.0338, "l": 33.8, "liter": 33.8, "litre": 33.8, "cup": 8, "pint": 16, "pt": 16, "quart": 32, "qt": 32,
-       "gallon": 128, "gal": 128, "tbsp": 0.5, "tablespoon": 0.5, "tsp": 0.1667, "teaspoon": 0.1667}
-_COUNT_WORDS = {"can", "jar", "box", "bag", "package", "pkg", "bottle", "loaf", "stick", "clove", "dozen", "carton", "tub"}
-
-
-def _unit_key(u: str) -> str:
-    u = re.sub(r"[^a-z ]", "", (u or "").lower()).replace(" ", "")
-    if u.endswith("s") and u not in ("oz",):
-        u = u[:-1]
-    return u
-
-
 def to_ounces(qty: float | None, unit: str | None) -> float | None:
-    """A pantry amount in ounces, or None if it's a count (jar, box, 12 eggs) we can't compare."""
-    f = _OZ.get(_unit_key(unit)) if unit else None
-    return float(qty) * f if (f and qty is not None) else None
+    """A weighed or measured pantry amount in ounces, or None if it's a count (jar, box, 12 eggs)."""
+    return units.to_base(float(qty), unit) if qty is not None and units.kind(unit) in ("weight", "volume") else None
+
+
+def measured(item: dict) -> bool:
+    """Does the app know how much of this item there is in ounces (so 'used some' can be worked out)?"""
+    return units.total_base(item, "weight") is not None or units.total_base(item, "volume") is not None
 
 
 def split_amount(text: str) -> tuple[float | None, str]:
-    """('3 pounds spaghetti sauce') -> (48.0 ounces, 'spaghetti sauce'). Amount is None when there's none we can compare."""
-    m = re.match(r"^\s*((?:\d+\s+)?\d+/\d+|\d+(?:\.\d+)?)\s*(fl\.?\s*oz\.?|[a-zA-Z]+\.?)?\s*(?:of\s+)?(.*)$", text or "")
-    if not m:
+    """('3 pounds spaghetti sauce') -> (48.0 ounces, 'spaghetti sauce'). Amount is None when it isn't a weight or volume."""
+    a = units.parse(text)
+    if a.num is None:
         return None, (text or "").strip()
-    raw, unit, rest = m.group(1), m.group(2) or "", m.group(3).strip()
-    try:
-        num = sum(float(Fraction(p)) for p in raw.split())
-    except (ValueError, ZeroDivisionError):
-        return None, text.strip()
-    uk = _unit_key(unit)
-    if uk in _OZ:
-        return num * _OZ[uk], rest or text.strip()
-    if uk in _COUNT_WORDS:
-        return None, rest or text.strip()
-    return None, " ".join(x for x in (unit.strip(), rest) if x) or text.strip()           # "2 eggs": the number is just a count
+    oz = units.to_base(a.num, a.unit) if units.kind(a.unit) in ("weight", "volume") else None
+    return oz, a.rest
 
 
 def covered(conn, ingredient: str) -> bool:
     """Do we have enough of this ingredient? Name match first; if the recipe gives an amount and every matching pantry item
-    has a measured amount, they must add up to it. Anything we can't compare (jars, boxes) counts as enough."""
+    can be measured in it, they must add up to it. Anything we can't compare counts as enough."""
     hits = match_items(conn, [ingredient])
     if not hits:
         return False
-    need, _ = split_amount(ingredient)
-    if need is None:
+    need = units.parse(ingredient)
+    if need.num is None:
         return True
-    have = [to_ounces(i["qty_num"], i["qty_unit"]) for i in hits]
+    have = [units.amount_in(i, need) for i in hits]
     if any(h is None for h in have):
         return True
-    return sum(have) >= need * 0.95
+    return sum(have) >= need.num * 0.95
 
 
 # ----------------------------- things that go in the fridge once opened (sealed they live in the pantry)
@@ -398,27 +544,74 @@ def set_pending(conn, batch_id: int, detected: list[dict]) -> list[dict]:
             continue                                     # drinks aren't tracked in the pantry
         key = normalize_key(name)
         old = merged.get(key)
-        if old is None or (d.get("qty_num") or 0) > (old.get("qty_num") or 0):
-            merged[key] = {**d, "name": name, "unsure_note": d.get("unsure_note") or (old or {}).get("unsure_note")}
+        qty = _num(d.get("qty_num"))
+        if old is None:
+            merged[key] = {**d, "name": name, "qty_num": qty}
+        elif qty is not None and old.get("qty_num") is not None and units.canon(d.get("qty_unit")) == units.canon(old.get("qty_unit")) \
+                and batch["kind"] == "receipt":
+            old["qty_num"] += qty                        # two lines of the same food on one receipt: bought both
+            old["brand"] = _brands(old.get("brand"), d.get("brand"))
+        elif (qty or 0) > (old.get("qty_num") or 0):
+            merged[key] = {**d, "name": name, "qty_num": qty, "unsure_note": d.get("unsure_note") or old.get("unsure_note"),
+                           "brand": _brands(old.get("brand"), d.get("brand"))}
     conn.execute("DELETE FROM pending_items WHERE batch_id=?", (batch_id,))
     for d in merged.values():
         match = find_match(conn, d["name"], batch["location"])
+        size = _num(d.get("size_num", d.get("pkg_size")))
         conn.execute(
-            "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,unsure_note,merge_with_item_id)"
-            " VALUES(?,?,?,?,?,?,?,?)",
-            (batch_id, d["name"], d.get("qty_num"), d.get("qty_unit"), _note(d.get("qty_note")), batch["location"],
-             d.get("unsure_note"), match["id"] if match else None))
+            "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,unsure_note,merge_with_item_id,brand,pkg_size,pkg_unit)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (batch_id, d["name"], d.get("qty_num"), units.canon(d.get("qty_unit")), _note(d.get("qty_note")), batch["location"],
+             d.get("unsure_note"), match["id"] if match else None, _brand(d.get("brand")), size if size and size > 0 else None,
+             units.canon(d.get("size_unit", d.get("pkg_unit"))) if size else None))
     set_status(conn, batch_id, "review")
     return list_pending(conn, batch_id)
 
 
+def _num(v) -> float | None:
+    try:
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        return None
+
+
+def uses_of(conn, name: str, meals: list[dict] | None = None) -> list[dict]:
+    """Our meals whose ingredient lines mean this food: [{meal_id, meal, line}]."""
+    meals = list_family_meals(conn) if meals is None else meals
+    return [{"meal_id": m["id"], "meal": m["name"], "line": line} for m in meals if m["kind"] != "takeout"
+            for line in m["ingredients"] if ingredient_matches(line, name)]
+
+
+def size_matters(item: dict, uses: list[dict]) -> list[str]:
+    """Meals that measure this food in a way its amount can't answer yet (a recipe asks for '8 oz' of something counted
+    in boxes, and nobody has said how big a box is)."""
+    out = []
+    for u in uses:
+        need = units.parse(u["line"])
+        if need.num is not None and units.amount_in({**item, "qty_num": item.get("qty_num") or 1}, need) is None:
+            out.append(u["meal"])
+    return sorted(set(out))
+
+
 def list_pending(conn, batch_id: int) -> list[dict]:
     out = []
+    meals = list_family_meals(conn)
     for r in conn.execute(
-            "SELECT p.*, i.name AS merge_name, i.qty_num AS merge_qty_num, i.qty_unit AS merge_qty_unit "
+            "SELECT p.*, i.name AS merge_name, i.qty_num AS merge_qty_num, i.qty_unit AS merge_qty_unit, "
+            "i.pkg_size AS merge_pkg_size, i.pkg_unit AS merge_pkg_unit "
             "FROM pending_items p LEFT JOIN items i ON i.id=p.merge_with_item_id WHERE p.batch_id=? ORDER BY p.id",
             (batch_id,)):
-        out.append(dict(r))
+        p = dict(r)
+        p["amount_text"] = units.describe(p)
+        if p["merge_with_item_id"]:
+            p["merge_amount_text"] = units.describe({"qty_num": p["merge_qty_num"], "qty_unit": p["merge_qty_unit"],
+                                                     "pkg_size": p["merge_pkg_size"], "pkg_unit": p["merge_pkg_unit"]})
+        p["size_missing"] = units.kind(p["qty_unit"]) == "package" and not p["pkg_size"] and not p["merge_pkg_size"]
+        uses = uses_of(conn, p["name"], meals)
+        p["used_by"] = sorted({u["meal"] for u in uses})
+        p["size_needed_by"] = size_matters({**p, "pkg_size": p["pkg_size"] or p["merge_pkg_size"],
+                                            "pkg_unit": p["pkg_unit"] or p["merge_pkg_unit"]}, uses)
+        out.append(p)
     return out
 
 
@@ -438,7 +631,7 @@ def update_pending(conn, pending_id: int, **fields) -> dict | None:
     _require_review(conn, p["batch_id"])
     sets, args = [], []
     for k, v in fields.items():
-        if k not in ("name", "qty_num", "qty_unit", "qty_note", "location", "decision", "unsure_note"):
+        if k not in ("name", "qty_num", "qty_unit", "qty_note", "location", "decision", "unsure_note", "brand", "pkg_size", "pkg_unit"):
             continue
         if k == "name":
             v = _clean_name(v)
@@ -446,6 +639,12 @@ def update_pending(conn, pending_id: int, **fields) -> dict | None:
             v = _check_location(v)
         if k == "decision" and v not in ("keep", "delete"):
             raise PantryError("decision must be keep or delete")
+        if k in ("qty_unit", "pkg_unit"):
+            v = units.canon(v)
+        if k == "pkg_size":
+            v = _size(v)
+        if k == "brand":
+            v = _brand(v)
         sets.append(f"{k}=?")
         args.append(v)
     if sets:
@@ -458,19 +657,24 @@ def update_pending(conn, pending_id: int, **fields) -> dict | None:
 
 
 def add_pending(conn, batch_id: int, *, name: str, qty_num: float | None = None, qty_unit: str | None = None,
-                qty_note: str | None = None, location: str | None = None) -> dict:
+                qty_note: str | None = None, location: str | None = None, brand: str | None = None,
+                pkg_size: float | None = None, pkg_unit: str | None = None) -> dict:
     batch = _require_review(conn, batch_id)
     name = _clean_name(name)
     location = _check_location(location or batch["location"])
     match = find_match(conn, name, location)
+    pkg_size = _size(pkg_size)
     cur = conn.execute(
-        "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,merge_with_item_id) VALUES(?,?,?,?,?,?,?)",
-        (batch_id, name, qty_num, qty_unit, qty_note, location, match["id"] if match else None))
+        "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,merge_with_item_id,brand,pkg_size,pkg_unit)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (batch_id, name, qty_num, units.canon(qty_unit), qty_note, location, match["id"] if match else None, _brand(brand),
+         pkg_size, units.canon(pkg_unit) if pkg_size else None))
     return next(p for p in list_pending(conn, batch_id) if p["id"] == cur.lastrowid)
 
 
 def confirm_batch(conn, batch_id: int) -> dict:
-    """Move the kept pending items into the pantry. An item already on the shelf is updated, not doubled."""
+    """Move the kept pending items into the pantry. An item already on the shelf is updated, not doubled: a receipt adds
+    to what is there, a shelf photo is a recount."""
     batch = _require_review(conn, batch_id)
     source = "receipt" if batch["kind"] == "receipt" else "photo"
     added = updated = skipped = 0
@@ -480,23 +684,14 @@ def confirm_batch(conn, batch_id: int) -> dict:
             if p["decision"] != "keep":
                 skipped += 1
                 continue
-            existing = find_match(conn, p["name"], p["location"])
-            if existing:
-                fields = {}
-                if p["qty_num"] is not None:
-                    # a receipt adds to what is there; a shelf photo is a recount
-                    fields["qty_num"] = (existing["qty_num"] or 0) + p["qty_num"] if source == "receipt" else p["qty_num"]
-                    fields["qty_unit"] = p["qty_unit"] or existing["qty_unit"]
-                if p["qty_note"]:
-                    fields["qty_note"] = p["qty_note"]
-                if source == "receipt":
-                    fields["purchased_at"] = now()[:10]
-                update_item(conn, existing["id"], **fields)
+            _, merged = add_or_merge(conn, name=p["name"], location=p["location"], mode="add" if source == "receipt" else "set",
+                                     qty_num=p["qty_num"], qty_unit=p["qty_unit"], pkg_size=p["pkg_size"], pkg_unit=p["pkg_unit"],
+                                     brand=p["brand"], qty_note=p["qty_note"], source=source,
+                                     confidence=0.6 if p["unsure_note"] else 0.9,
+                                     purchased_at=now()[:10] if source == "receipt" else None)
+            if merged:
                 updated += 1
             else:
-                add_item(conn, name=p["name"], location=p["location"], qty_num=p["qty_num"], qty_unit=p["qty_unit"],
-                         qty_note=p["qty_note"], source=source, confidence=0.6 if p["unsure_note"] else 0.9,
-                         purchased_at=now()[:10] if source == "receipt" else None)
                 added += 1
         conn.execute("DELETE FROM pending_items WHERE batch_id=?", (batch_id,))
         conn.execute("UPDATE capture_batches SET status='confirmed', confirmed_at=? WHERE id=?", (now(), batch_id))
@@ -578,13 +773,30 @@ def rate_meal(conn, meal_id: int, day: str, rating: int | None) -> None:
 
 
 def clean_ingredients(items) -> list[str]:
-    """Main ingredients only: short names, no repeats, at most 15."""
+    """Ingredient lines: short, no repeats, at most 25 (a recipe card can list baking basics too)."""
     out, seen = [], set()
     for x in items if isinstance(items, list) else []:
-        x = " ".join(str(x).split())[:60]
+        x = " ".join(str(x).split())[:80]
         if x and x.lower() not in seen:
             seen.add(x.lower()); out.append(x)
-    return out[:15]
+    return out[:25]
+
+
+def set_ingredient_amount(conn, meal_id: int, line: str, amount: str) -> dict:
+    """'Meatballs' in Spaghetti becomes '1 bag Meatballs', so making it takes a bag out of the pantry by itself."""
+    m = get_family_meal(conn, meal_id)
+    if m is None:
+        raise PantryError("no such meal")
+    if line not in m["ingredients"]:
+        raise PantryError("that meal has no such ingredient")
+    a = units.parse(f"{amount} x")
+    if a.num is None or a.num <= 0:
+        raise PantryError("say how much, like '1 box' or '8 oz'")
+    what = units.parse(line).rest
+    new = f"{' '.join(amount.split())} {what}"[:80]
+    lines = [new if x == line else x for x in m["ingredients"]]
+    conn.execute("UPDATE family_meals SET ingredients=? WHERE id=?", (json.dumps(clean_ingredients(lines)), meal_id))
+    return get_family_meal(conn, meal_id)
 
 
 def add_family_meal(conn, *, name: str, kind: str = "home", notes: str | None = None,
@@ -636,15 +848,23 @@ def remove_pref(conn, pref_id: int) -> bool:
     return conn.execute("DELETE FROM preferences WHERE id=?", (pref_id,)).rowcount > 0
 
 
-def log_cooked(conn, name: str, rating: int | None = None) -> dict:
+def local_today() -> str:
+    return datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+
+
+def log_cooked(conn, name: str, rating: int | None = None, *, day: str | None = None, meal_id: int | None = None,
+               plan_day: bool = False, by: str | None = None, auto: bool = False) -> dict:
+    """Something was made (or ordered). Every made dinner is one row here: the planned one, the 8 PM one, and
+    anything made outside the plan (cookies on a Sunday)."""
     name = _clean_name(name)
-    cur = conn.execute("INSERT INTO meals_cooked(name,cooked_at,rating) VALUES(?,?,?)", (name, now(), rating))
+    cur = conn.execute("INSERT INTO meals_cooked(name,cooked_at,rating,day,meal_id,plan_day,made_by,auto) VALUES(?,?,?,?,?,?,?,?)",
+                       (name, now(), rating, day or local_today(), meal_id, int(plan_day), _author(by), int(auto)))
     return dict(conn.execute("SELECT * FROM meals_cooked WHERE id=?", (cur.lastrowid,)).fetchone())
 
 
 def recent_cooked(conn, days: int = 14) -> list[dict]:
     since = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - days * 86400, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return [dict(r) for r in conn.execute("SELECT * FROM meals_cooked WHERE cooked_at>=? ORDER BY cooked_at DESC", (since,))]
+    return [dict(r) for r in conn.execute("SELECT * FROM meals_cooked WHERE cooked_at>=? AND undone_at IS NULL ORDER BY cooked_at DESC", (since,))]
 
 
 # ----------------------------------------------------- needs board
@@ -852,8 +1072,11 @@ def shop_finish(conn, pantry: list[dict]) -> dict:
         r = got.get(int(p.get("id", 0)))
         if r is None or sections.is_drink(r["name"]):
             continue
-        add_item(conn, name=r["name"], location=p.get("location") or sections.HOME.get(r["section"], "pantry"),
-                 qty_note=r["qty_text"], purchased_at=now()[:10], source="shopping")
+        a = units.parse(r["qty_text"] or "")                 # "2 gallons" is an amount; "for Sat: Spaghetti" isn't
+        amount = a.num is not None and not a.rest.lower().startswith("for ")
+        add_or_merge(conn, name=r["name"], location=p.get("location") or sections.HOME.get(r["section"], "pantry"),
+                     qty_num=a.num if amount else 1, qty_unit=a.unit if amount else None,
+                     purchased_at=now()[:10], source="shopping")
         added += 1
     n = conn.execute("UPDATE shopping_items SET status='bought' WHERE status='got'").rowcount
     return {"bought": n, "added_to_pantry": added}

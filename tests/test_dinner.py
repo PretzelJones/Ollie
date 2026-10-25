@@ -143,9 +143,30 @@ def test_match_items_finds_pantry_items_by_words(conn):
     core.add_item(conn, name="Whole milk", location="fridge")
     core.add_item(conn, name="Evaporated milk (canned)", location="pantry")
     got = [i["name"] for i in core.match_items(conn, ["jumbo shells pasta", "corn tortillas", "milk", "nothing here", ""])]
-    assert got == ["Great Value Jumbo Shells pasta", "La Banderita corn tortillas", "Whole milk", "Evaporated milk (canned)"]
+    assert got == ["Great Value Jumbo Shells pasta", "La Banderita corn tortillas", "Whole milk"]     # milk isn't evaporated milk
     assert [i["name"] for i in core.match_items(conn, ["evaporated milk"])] == ["Evaporated milk (canned)"]
     assert core.match_items(conn, []) == []
+
+
+def test_a_shared_word_is_not_the_same_food():
+    """The live pantry's false matches from the October review."""
+    m = core.ingredient_matches
+    assert not m("tomatoes", "Great Value Tomato Ketchup") and not m("tomatoes", "Campbell's Condensed Tomato Soup")
+    assert m("tomatoes", "Diced tomatoes") and m("2 cans diced tomatoes", "Diced tomatoes")
+    assert not m("onion", "Ragú Chunky Tomato, Garlic & Onion Sauce") and not m("onion", "French onion soup")
+    assert not m("milk", "Great Value Evaporated Milk") and not m("milk", "Nestle Carnation Malted Milk, Original")
+    assert not m("milk", "Sweetened condensed milk") and m("milk", "Milk") and m("2 cups milk", "Whole milk")
+    assert not m("rice", "Rice-A-Roni Chicken Flavor") and not m("rice", "Zatarain's Jambalaya Rice Mix") and m("rice", "Rice")
+    assert not m("garlic", "McCain Garlic & Herb Crinkle Fries") and not m("garlic", "Garlic powder")
+    assert not m("bread", "Italian-Style Bread Crumbs") and m("breadcrumbs", "Bread crumbs")
+    assert not m("eggs", "Egg noodles") and m("2 large eggs", "Eggs") and m("egg noodles", "Egg noodles")
+    assert m("Spaghetti noodles", "Spaghetti") and m("spaghetti", "Spaghetti noodles") and not m("spaghetti", "Spaghetti sauce")
+    assert m("parmesan cheese", "Shredded parmesan") and m("shredded mozzarella", "Shredded mozzarella")
+    assert not m("shredded mozzarella", "String cheese") and not m("cream cheese", "Sour cream")
+    assert m("cream cheese", "Neufchâtel") and m("chicken broth", "Chicken stock") and m("mac and cheese", "Mac & Cheese")
+    assert not m("chicken breast", "Canned chicken breast") and m("canned pumpkin", "Canned pumpkin")
+    assert m("2 1/4 cups all-purpose flour", "Flour") and m("1 cup semi-sweet chocolate chips", "Chocolate chips")
+    assert not m("sugar", "Powdered sugar") and m("powdered sugar", "Powdered sugar") and not m("taco shells", "Caramel dessert taco shells")
 
 
 def test_cooked_returns_candidates_and_bulk_used_removes_them(tmp_path):
