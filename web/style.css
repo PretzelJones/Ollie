@@ -166,7 +166,6 @@ nav#tabs { box-shadow: 0 -2px 12px rgba(60, 40, 20, .06); }
 
 /* Review rows: what it is, brand, how many + unit, what one holds */
 .item .fields { grid-template-columns: 96px 1fr; }
-.item .fields .brand { font-size: .9rem; min-height: 40px; }
 .size-row { grid-column: 1 / -1; display: grid; grid-template-columns: auto 96px 1fr; gap: 6px; align-items: center; }
 .size-row .muted { font-size: .9rem; }
 

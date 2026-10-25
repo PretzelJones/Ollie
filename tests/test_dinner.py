@@ -172,9 +172,11 @@ def test_a_shared_word_is_not_the_same_food():
 
 
 def test_search_ignores_accents_plurals_and_word_order(conn):
-    core.add_item(conn, name="Pasta sauce", brand="Ragú Chunky", location="fridge")
+    core.add_item(conn, name="Pasta sauce", location="fridge")
     core.add_item(conn, name="Diced tomatoes", location="pantry")
-    assert [i["name"] for i in core.list_items(conn, q="ragu")] == ["Pasta sauce"]
+    core.add_item(conn, name="Ragú sauce", location="pantry")
+    assert [i["name"] for i in core.list_items(conn, q="marinara")] == ["Pasta sauce", "Ragú sauce"]      # the same food
+    assert [i["name"] for i in core.list_items(conn, q="ragu")] == ["Pasta sauce", "Ragú sauce"]
     assert [i["name"] for i in core.list_items(conn, q="sauce pasta")] == ["Pasta sauce"]
     assert [i["name"] for i in core.list_items(conn, q="tomatoes")] == ["Diced tomatoes"]
 

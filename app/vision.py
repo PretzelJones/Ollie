@@ -44,7 +44,6 @@ REPORT_TOOL = {
                     "type": "object",
                     "properties": {
                         "name": {"type": "string", "description": "What the food is, generic, no brand: 'Spaghetti', 'Pasta sauce', 'Shredded mozzarella'."},
-                        "brand": {"type": ["string", "null"], "description": "Brand and product line from the label, e.g. 'Great Value', 'Ragú Chunky'. null if unreadable."},
                         "qty_num": {"type": ["number", "null"], "description": "How many packages (2 boxes -> 2; half a jar left -> 0.5), or the count/weight of loose food. null if unknown."},
                         "qty_unit": {"type": ["string", "null"], "description": "The package word: 'box', 'can', 'jar', 'bag', 'bottle', 'carton', 'package', 'tub'. For loose food: 'ct' or 'lb'."},
                         "size_num": {"type": ["number", "null"], "description": "Net amount of ONE package as printed on the label (16 for '16 oz'). null if you can't read it."},
@@ -66,7 +65,7 @@ NAMING = (
     "'Ketchup', 'Tomato soup', 'Diced tomatoes', 'Black beans', 'Eggs', 'Butter', 'Flour'. Keep different foods apart "
     "(penne vs spaghetti, tomato soup vs diced tomatoes) but do NOT split by variety or diet style: whole wheat, light, "
     "low-fat, reduced sodium, organic and similar all get the plain name. Mixes and kits are named for what they make "
-    "('Pancake mix', 'Mac and cheese', 'Taco dinner kit'). The brand and product line go in brand. "
+    "('Pancake mix', 'Mac and cheese', 'Taco dinner kit'). Leave brands out entirely: the family doesn't track them. "
     "qty_num + qty_unit count PACKAGES with the package word (2 + 'box', 3 + 'can', 1 + 'jar'); half a jar left is 0.5. "
     "Loose food without a package (fruit, vegetables, meat from the counter) is a count ('ct') or a weight ('lb'). "
     "size_num + size_unit is what ONE package holds, as printed on the label (16 + 'oz', 24 + 'fl oz', 18 + 'ct' for an "
@@ -83,7 +82,7 @@ SHELF_PROMPT = (
 
 RECEIPT_PROMPT = (
     "This is a grocery receipt (possibly several photos of one receipt). List the food items bought, expanding store "
-    "abbreviations ('GV SPAGHETTI 16OZ' -> name 'Spaghetti', brand 'Great Value', 1 box, size 16 oz). " + NAMING +
+    "abbreviations ('GV SPAGHETTI 16OZ' -> name 'Spaghetti', 1 box, size 16 oz). " + NAMING +
     " qty_num is how many were bought. Skip drinks, bags, tax, coupons, fees and non-food. If an abbreviation is "
     "ambiguous, include your best reading with an unsure_note. Call report_items."
 )
@@ -153,7 +152,7 @@ class AnthropicVision:
 JSON_ONLY = (
     "\n\nThe photos are image files; open each one with the Read tool:\n{files}\n"
     "When you have looked at all of them, reply with ONLY a JSON object, no other text, shaped like "
-    '{{"items": [{{"name": str, "brand": str|null, "qty_num": number|null, "qty_unit": str|null, "size_num": number|null, '
+    '{{"items": [{{"name": str, "qty_num": number|null, "qty_unit": str|null, "size_num": number|null, '
     '"size_unit": str|null, "qty_note": str|null, "unsure_note": str|null}}]}}.'
 )
 
@@ -230,14 +229,14 @@ class ClaudeCodeVision:
 class FakeVision:
     """Canned, repeatable items: for tests and for trying the screens before an API key exists."""
     POOL = [
-        {"name": "Milk", "brand": "Great Value 2%", "qty_num": 1, "qty_unit": "gallon"},
-        {"name": "Eggs", "brand": "Good & Gather", "qty_num": 1, "qty_unit": "carton", "size_num": 18, "size_unit": "ct"},
+        {"name": "Milk", "qty_num": 1, "qty_unit": "gallon"},
+        {"name": "Eggs", "qty_num": 1, "qty_unit": "carton", "size_num": 18, "size_unit": "ct"},
         {"name": "Butter", "qty_num": 1, "qty_unit": "box", "size_num": 16, "size_unit": "oz"},
-        {"name": "Shredded mozzarella", "brand": "Great Value", "qty_num": 2, "qty_unit": "bag"},
+        {"name": "Shredded mozzarella", "qty_num": 2, "qty_unit": "bag"},
         {"name": "Orange juice", "qty_num": 0.5, "qty_unit": "carton", "qty_note": "about half full"},
         {"name": "Leftovers in a container", "unsure_note": "can't tell what this is"},
-        {"name": "Penne", "brand": "Barilla", "qty_num": 2, "qty_unit": "box", "size_num": 16, "size_unit": "oz"},
-        {"name": "Pasta sauce", "brand": "Ragú", "qty_num": 1, "qty_unit": "jar", "size_num": 24, "size_unit": "oz"},
+        {"name": "Penne", "qty_num": 2, "qty_unit": "box", "size_num": 16, "size_unit": "oz"},
+        {"name": "Pasta sauce", "qty_num": 1, "qty_unit": "jar", "size_num": 24, "size_unit": "oz"},
     ]
 
     def identify(self, images: list[bytes], *, location: str, kind: str) -> VisionResult:

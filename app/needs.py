@@ -42,7 +42,7 @@ def questions(conn) -> list[dict]:
 
     def group(i):
         return groups.setdefault(i["id"], {"item_id": i["id"], "item": i["name"], "location": i["location"],
-                                           "amount_text": i["amount_text"], "brand": i.get("brand"), "questions": []})
+                                           "amount_text": i["amount_text"], "questions": []})
 
     for i in core.list_items(conn, limit=2000):
         if i["confidence"] is not None and i["confidence"] < 0.7 and f"unsure:{i['id']}" not in skipped:

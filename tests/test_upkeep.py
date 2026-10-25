@@ -43,13 +43,11 @@ def test_one_box_or_eight_ounces_both_come_out_of_a_box():
 
 
 def test_the_same_food_in_the_same_place_is_one_row(conn):
-    a, merged = core.add_or_merge(conn, name="Spaghetti", location="pantry", qty_num=1, qty_unit="box", pkg_size=16,
-                                  pkg_unit="oz", brand="Great Value")
+    a, merged = core.add_or_merge(conn, name="Spaghetti", location="pantry", qty_num=1, qty_unit="box", pkg_size=16, pkg_unit="oz")
     assert not merged
-    b, merged = core.add_or_merge(conn, name="spaghetti", location="pantry", qty_num=1, qty_unit="box", pkg_size=12,
-                                  pkg_unit="oz", brand="Barilla")
+    b, merged = core.add_or_merge(conn, name="spaghetti", location="pantry", qty_num=1, qty_unit="box", pkg_size=12, pkg_unit="oz")
     assert merged and b["id"] == a["id"] and b["qty_num"] == 2 and b["pkg_size"] == 14       # 16 oz + 12 oz = 2 boxes of 14
-    assert b["brand"] == "Great Value, Barilla"
+    assert b["brand"] is None                                           # brands aren't tracked
     c, _ = core.add_or_merge(conn, name="Spaghetti", location="pantry", mode="set", qty_num=1, qty_unit="box")
     assert c["qty_num"] == 1                                            # a shelf photo is a recount
     d, merged = core.add_or_merge(conn, name="Spaghetti", location="fridge", qty_num=1, qty_unit="box")
@@ -63,7 +61,7 @@ def test_receipts_add_and_shelf_photos_recount(client, scripted):
     client.post(f"/v1/batches/{b['id']}/photos", files={"photo": ("a.jpg", jpeg(), "image/jpeg")}, headers=H)
     client.post(f"/v1/batches/{b['id']}/process", headers=H)
     p = client.get(f"/v1/batches/{b['id']}", headers=H).json()["pending"][0]
-    assert p["merge_with_item_id"] and p["pkg_size"] == 16 and p["brand"] == "Great Value" and not p["size_missing"]
+    assert p["merge_with_item_id"] and p["pkg_size"] == 16 and p["brand"] is None and not p["size_missing"]
     assert client.post(f"/v1/batches/{b['id']}/confirm", headers=H).json() == {"added": 0, "updated": 1, "skipped": 0}
     items = client.get("/v1/items", headers=H).json()["items"]
     assert len(items) == 1 and items[0]["qty_num"] == 3 and items[0]["amount_text"] == "3 boxes · 16 oz each"

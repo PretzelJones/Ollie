@@ -237,7 +237,7 @@ async function checkinSheet(cookId, ctx) {
     try { await api(`/uses/${u.id}/undo`, { method: "POST" }); toast(`${u.name} is back in the pantry`); again(); } catch (e) { toast(e.message); } } }, "Put back");
   const tick = (i, on = false) => h("label", { class: "rowx" },
     h("input", { type: "checkbox", checked: on, "aria-label": "Ran out: " + i.name, onchange: ev => ev.target.checked ? ran.add(i.id) : ran.delete(i.id) }),
-    h("span", { class: "name" }, i.name, h("span", { class: "sub" }, [i.amount_text, i.brand].filter(Boolean).join(" · "))));
+    h("span", { class: "name" }, i.name, h("span", { class: "sub" }, [i.amount_text, i.qty_note].filter(Boolean).join(" · "))));
   const more = h("details", { ontoggle: async ev => {
     if (!ev.target.open || more.dataset.loaded) return;
     more.dataset.loaded = "1";
@@ -624,7 +624,7 @@ async function daySheet(d, W, days, i, go) {
       h("button", { class: "grow", onclick: () => easierSheet(d, i, W, days, go) }, "Make it easier"),
       h("button", { class: "grow", onclick: () => {
         if (p && !confirm(`Replace ${p.title} with a new idea for ${dayName(d.day, i)}?`)) return;
-        sheet.close(); go([d.day], "New idea for " + dayName(d.day, i)); } }, "Let AI pick"),
+        sheet.close(); go([d.day], "New idea for " + dayName(d.day, i)); } }, "Let Ollie Choose"),
       p ? h("button", { class: "danger grow", onclick: async () => {
         if (!confirm(`Take ${p.title} off ${dayName(d.day, i)}?`)) return;
         try { await api(`/plan/${d.day}`, { method: "DELETE" }); toast("Cleared"); close(); } catch (e) { toast(e.message); } } }, "No plan this day") : null));
@@ -718,10 +718,10 @@ async function familySection() {
     h("details", { class: "card" }, h("summary", {}, `Our meals (${meals.length})`),
       noIng.length ? h("div", { class: "note", style: "margin:8px 0" }, `${noIng.length} meal${noIng.length > 1 ? "s have" : " has"} no ingredient list yet. `,
         h("button", { class: "linkish", onclick: async () => {
-          try { await api("/meals/draft-ingredients", { method: "POST" }); toast("Working on it. Check back in a minute.", 4000); } catch (e) { toast(e.message); } } }, "Let AI fill them in")) : null,
+          try { await api("/meals/draft-ingredients", { method: "POST" }); toast("Working on it. Check back in a minute.", 4000); } catch (e) { toast(e.message); } } }, "Let Ollie fill them in")) : null,
       noEffort.length ? h("div", { class: "note", style: "margin:8px 0" }, `${noEffort.length} meal${noEffort.length > 1 ? "s have" : " has"} no effort rating yet. `,
         h("button", { class: "linkish", onclick: async () => {
-          try { await api("/meals/draft-effort", { method: "POST" }); toast("Working on it. Check back in a minute.", 4000); } catch (e) { toast(e.message); } } }, "Let AI guess")) : null,
+          try { await api("/meals/draft-effort", { method: "POST" }); toast("Working on it. Check back in a minute.", 4000); } catch (e) { toast(e.message); } } }, "Let Ollie guess")) : null,
       Object.keys(MEAL_KINDS).map(k => [h("h2", {}, MEAL_KINDS[k]), meals.filter(m => m.kind === k).map(m =>
         h("div", { class: "rowx", style: "cursor:pointer", onclick: () => mealSheet(m) },
           h("span", { class: "name" }, m.name, h("span", { class: "sub" }, [m.effort ? m.effort[0].toUpperCase() + m.effort.slice(1) : null, m.likes != null ? "★ " + m.likes : null,
@@ -1315,7 +1315,6 @@ function pendingRow(b, p) {
   const keep = h("input", { type: "checkbox", checked: p.decision !== "delete", "aria-label": "Keep " + p.name,
     onchange: async () => { const r = await patch({ decision: keep.checked ? "keep" : "delete" }); if (r) row.classList.toggle("deleted", !keep.checked); } });
   const name = h("input", { type: "text", class: "name", value: p.name, "aria-label": "What it is", onchange: () => redraw({ name: name.value }) });
-  const brand = h("input", { type: "text", class: "name brand", value: p.brand ?? "", placeholder: "Brand (optional)", "aria-label": "Brand", onchange: () => patch({ brand: brand.value || null }) });
   const qty = h("input", { type: "number", step: "any", min: "0", inputmode: "decimal", placeholder: "Qty", value: p.qty_num ?? "", "aria-label": "How many",
     onchange: () => redraw({ qty_num: qty.value === "" ? null : Number(qty.value) }) });
   const unit = h("input", { type: "text", placeholder: "box, can…", value: p.qty_unit ?? "", list: "unitwords", "aria-label": "Unit", onchange: () => redraw({ qty_unit: unit.value || null }) });
@@ -1323,7 +1322,7 @@ function pendingRow(b, p) {
     onchange: () => redraw({ pkg_size: size.value === "" ? null : Number(size.value), pkg_unit: sizeUnit.value }) });
   const sizeUnit = h("select", { "aria-label": "Size unit", onchange: () => { if (size.value) redraw({ pkg_size: Number(size.value), pkg_unit: sizeUnit.value }); } },
     SIZE_UNITS.map(u => h("option", { value: u, selected: (p.pkg_unit || "oz") === u }, u)));
-  const fields = h("div", { class: "fields" }, name, brand, qty, unit,
+  const fields = h("div", { class: "fields" }, name, qty, unit,
     h("div", { class: "size-row" }, h("span", { class: "muted" }, "One holds"), size, sizeUnit));
   if (p.unsure_note) fields.append(h("div", { class: "note" }, "Not sure: " + p.unsure_note));
   if (p.size_missing && p.size_needed_by.length) fields.append(h("div", { class: "note" }, `Size not found. ${p.size_needed_by.join(", ")} measure${p.size_needed_by.length > 1 ? "" : "s"} this: add what one ${p.qty_unit || "package"} holds from the label.`));
@@ -1473,7 +1472,7 @@ async function needsSheet() {
   fill(sheet, h("h2", { style: "margin-top:0" }, "Needs info"),
     h("p", { class: "muted" }, "Answer these once and dinners take things out of the pantry by themselves."),
     r.groups.length ? r.groups.map(g => h("div", { class: "card" },
-      h("div", { class: "name" }, g.item, h("span", { class: "sub" }, [g.brand, g.amount_text, g.location].filter(Boolean).join(" · "))),
+      h("div", { class: "name" }, g.item, h("span", { class: "sub" }, [g.amount_text, g.location].filter(Boolean).join(" · "))),
       g.questions.map(q => question(g, q))))
       : h("p", { class: "muted" }, "All caught up."),
     h("button", { style: "width:100%;margin-top:12px", onclick: () => { sheet.close(); renderPantry(); } }, "Close"));
@@ -1496,10 +1495,9 @@ function selectionBar() {
 }
 
 function qtyShort(i) { return i.amount_text ?? [i.qty_num != null ? String(+i.qty_num.toFixed(2)) : "", i.qty_unit || ""].filter(Boolean).join(" "); }
-/* Generic name on top ("Spaghetti"), brand and note underneath ("Great Value, Barilla · half full"). */
+/* What the food is on top ("Spaghetti"), any short note underneath ("half full"). */
 function nameCell(i, extra) {
-  const sub = [i.brand, i.qty_note].filter(Boolean).join(" · ");
-  return h("div", { class: "name" }, i.name, extra || null, sub ? h("span", { class: "sub" }, sub) : null);
+  return h("div", { class: "name" }, i.name, extra || null, i.qty_note ? h("span", { class: "sub" }, i.qty_note) : null);
 }
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 
@@ -1511,7 +1509,6 @@ function editItem(item, all = []) {
   const units = h("datalist", { id: "unitwords" }, PACKAGE_WORDS.map(u => h("option", { value: u })));
   const f = {
     name: h("input", { type: "text", value: item?.name ?? "", list: "itemnames", placeholder: "What it is, e.g. Spaghetti", autocapitalize: "sentences" }),
-    brand: h("input", { type: "text", value: item?.brand ?? "", placeholder: "Optional, e.g. Great Value" }),
     qty: h("input", { type: "number", step: "any", min: "0", inputmode: "decimal", value: item?.qty_num ?? "", "aria-label": "How many" }),
     unit: h("input", { type: "text", value: item?.qty_unit ?? "", list: "unitwords", placeholder: "box, can, jar, lb…", "aria-label": "Unit" }),
     size: h("input", { type: "number", step: "any", min: "0", inputmode: "decimal", value: item?.pkg_size ?? "", placeholder: "16", "aria-label": "Size of one" }),
@@ -1519,11 +1516,11 @@ function editItem(item, all = []) {
     loc: h("select", {}, LOCATIONS.map(l => h("option", { value: l, selected: l === (item?.location ?? state.location) }, l))),
     useBy: h("input", { type: "date", value: item?.use_by ?? "" }),
   };
-  const body = () => ({ name: f.name.value, brand: f.brand.value || null, location: f.loc.value, qty_num: f.qty.value === "" ? null : Number(f.qty.value),
+  const body = () => ({ name: f.name.value, location: f.loc.value, qty_num: f.qty.value === "" ? null : Number(f.qty.value),
                         qty_unit: f.unit.value || null, pkg_size: f.size.value === "" ? null : Number(f.size.value),
                         pkg_unit: f.size.value === "" ? null : f.sizeUnit.value, use_by: f.useBy.value || null });
   fill(sheet, h("h2", { style: "margin-top:0" }, item ? "Edit item" : "Add an item"), names, units,
-    h("label", {}, "What it is"), f.name, h("label", {}, "Brand"), f.brand,
+    h("label", {}, "What it is"), f.name,
     h("label", {}, "How many"), h("div", { class: "row" }, h("div", { style: "width:96px;flex:none" }, f.qty), h("div", { class: "grow" }, f.unit)),
     h("label", {}, "One holds (from the label, optional)"), h("div", { class: "row" }, h("div", { style: "width:96px;flex:none" }, f.size), h("div", { class: "grow" }, f.sizeUnit)),
     h("label", {}, "Where"), f.loc, h("label", {}, "Use by (optional)"), f.useBy,

@@ -34,7 +34,6 @@ class NewItem(BaseModel):
     qty_unit: str | None = None
     qty_note: str | None = None
     use_by: str | None = None
-    brand: str | None = None
     pkg_size: float | None = None
     pkg_unit: str | None = None
 
@@ -47,7 +46,6 @@ class ItemPatch(BaseModel):
     qty_note: str | None = None
     use_by: str | None = None
     category: str | None = None
-    brand: str | None = None
     pkg_size: float | None = None
     pkg_unit: str | None = None
     confidence: float | None = None              # 1 = "looks right" (clears the unsure question)
@@ -210,7 +208,6 @@ class PendingPatch(BaseModel):
     qty_unit: str | None = None
     qty_note: str | None = None
     decision: str | None = None
-    brand: str | None = None
     pkg_size: float | None = None
     pkg_unit: str | None = None
 
@@ -221,7 +218,6 @@ class NewPending(BaseModel):
     qty_unit: str | None = None
     qty_note: str | None = None
     location: str | None = None
-    brand: str | None = None
     pkg_size: float | None = None
     pkg_unit: str | None = None
 
@@ -714,7 +710,7 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
         with lock:
             capped = settings.daily_dinner_cap > 0 and core.calls_today(conn, "dinner") >= settings.daily_dinner_cap
         if capped:
-            note = "Out of AI suggestions for today, so here are some family favorites."
+            note = "Ollie's out of suggestions for today, so here are some family favorites."
         else:
             try:
                 with lock:                      # read the pantry under the lock; the (slow) model call runs outside it
@@ -725,10 +721,10 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
                         core.log_usage(conn, feature="dinner", model=usage["model"], input_tokens=usage["input_tokens"],
                                        output_tokens=usage["output_tokens"], est_cost=0.0)
                     return {"suggestions": ideas, "fallback": False, "note": None}
-                note = "The AI didn't find anything, so here are some family favorites."
+                note = "Ollie didn't find anything, so here are some family favorites."
             except Exception as exc:
                 log.warning("dinner suggestions failed: %s", exc)
-                note = "Couldn't reach the AI just now, so here are some family favorites."
+                note = "Couldn't reach Ollie just now, so here are some family favorites."
         with lock:
             ideas = suggest.fallback(conn, mood, exclude)
         return {"suggestions": ideas, "fallback": True, "note": note}
@@ -954,12 +950,12 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
             capped = settings.daily_chat_cap > 0 and core.calls_today(conn, "chat") >= settings.daily_chat_cap
             prompt = None if capped else chatmod.build_prompt(conn, history, mine["text"], mine["author"], settings.assistant_name)
         if capped:
-            return {"message": mine, "reply": None, "error": "That's all the AI chat for today."}
+            return {"message": mine, "reply": None, "error": "That's all the chat with Ollie for today."}
         try:
             text, raw, usage = get_chatter().ask(prompt)           # slow: runs outside the lock
         except Exception as exc:
             log.warning("chat failed: %s", exc)
-            return {"message": mine, "reply": None, "error": "Couldn't reach the AI just now. Try again in a minute."}
+            return {"message": mine, "reply": None, "error": "Couldn't reach Ollie just now. Try again in a minute."}
         with lock:
             core.log_usage(conn, feature="chat", model=usage["model"], input_tokens=usage["input_tokens"],
                            output_tokens=usage["output_tokens"], est_cost=0.0)

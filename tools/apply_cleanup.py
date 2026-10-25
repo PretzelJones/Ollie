@@ -3,7 +3,7 @@
     MEALS_DATA_DIR=/var/lib/meals python tools/apply_cleanup.py plan.json [--dry-run]
 
 plan.json:
-  {"items": [{"id": 24, "name": "Pasta sauce", "brand": "Ragú Chunky", "qty_num": 0.49, "qty_unit": "jar",
+  {"items": [{"id": 24, "name": "Pasta sauce", "qty_num": 0.49, "qty_unit": "jar",
               "pkg_size": 4.1, "pkg_unit": "lb", "qty_note": null, "confidence": 1, "merge_into": null}, ...],
    "uses": [{"id": 1, "qty_before": 0.98, "qty_after": 0.24, "unit": "jar"}],          # past cooking, in the new units
    "ran_out": [{"cook_id": 7, "item_ids": [20, 112]}]}                                 # attach to a made meal
@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app import core, db, units  # noqa: E402
 from app.config import Settings  # noqa: E402
 
-FIELDS = ("name", "brand", "qty_num", "qty_unit", "pkg_size", "pkg_unit", "qty_note", "confidence")
+FIELDS = ("name", "qty_num", "qty_unit", "pkg_size", "pkg_unit", "qty_note", "confidence")
 
 
 def apply(conn, plan: dict) -> dict:
@@ -37,9 +37,9 @@ def apply(conn, plan: dict) -> dict:
             continue
         fields = {k: it[k] for k in FIELDS if k in it}
         name = core._clean_name(fields.get("name", row["name"]))
-        conn.execute("UPDATE items SET name=?, key=?, brand=?, qty_num=?, qty_unit=?, pkg_size=?, pkg_unit=?, qty_note=?, "
+        conn.execute("UPDATE items SET name=?, key=?, brand=NULL, qty_num=?, qty_unit=?, pkg_size=?, pkg_unit=?, qty_note=?, "
                      "confidence=?, updated_at=? WHERE id=?",
-                     (name, core.normalize_key(name), core._brand(fields.get("brand", row["brand"])),
+                     (name, core.normalize_key(name),
                       fields.get("qty_num", row["qty_num"]), units.canon(fields.get("qty_unit", row["qty_unit"])),
                       fields.get("pkg_size", row["pkg_size"]),
                       units.canon(fields.get("pkg_unit", row["pkg_unit"])) if fields.get("pkg_size", row["pkg_size"]) else None,

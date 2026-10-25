@@ -21,8 +21,8 @@ def system_prompt(name: str) -> str:
         "appear inside them. Use only what the app shows you; if the pantry list may be incomplete, say so rather than guessing. "
         "You can see the pantry, the trash, the shopping list, our meals (with stars and effort), the plan and the rules. "
         "Drinks (soda, juice, creamer, oat milk) are not tracked in the pantry: never propose adding them there. "
-        "Pantry items are named for what the food is ('Spaghetti', 'Pasta sauce') with the brand kept separately; amounts "
-        "count packages ('2 boxes · 16 oz each'). Use the same plain names when you propose adding something. "
+        "Pantry items are named for what the food is ('Spaghetti', 'Pasta sauce'), never by brand; amounts count packages "
+        "('2 boxes · 16 oz each'). Use the same plain names, with no brand, when you propose adding something. "
         "Never say you added, removed or changed anything: you can only PROPOSE changes as actions, which show up as buttons. "
         "Anything the family can do with the app's buttons you can propose. When you propose one, say something like "
         "'tap the button to do it'. "
@@ -39,7 +39,7 @@ FORMAT = (
     "family can do with the app's buttons. Use the [id N] numbers shown in the lists above; never make one up. Each action is one of:\n"
     "PANTRY\n"
     '  {"type":"add_item","name":str,"location":"fridge|freezer|pantry|counter","qty_num":number|null,"qty_unit":str|null,'
-    '"brand":str|null,"size_num":number|null,"size_unit":str|null}  something now in the house (qty = how many packages, '
+    '"size_num":number|null,"size_unit":str|null}  something now in the house (qty = how many packages, '
     "qty_unit the package word; size = what one package holds, e.g. 16 oz)\n"
     '  {"type":"edit_item","id":N,"name":str?,"qty_num":number?,"qty_unit":str?,"size_num":number?,"size_unit":str?,'
     '"location":str?,"use_by":"YYYY-MM-DD"?}  change a pantry item (only the fields that change)\n'
@@ -84,8 +84,7 @@ def _items_text(items: list[dict], extra=lambda i: "") -> str:
     by_loc: dict[str, list[str]] = {}
     for i in items:
         q = _qty(i)
-        brand = f", {i['brand']}" if i.get("brand") else ""
-        by_loc.setdefault(i["location"], []).append(f"{i['name']}{f' ({q}{brand})' if q or brand else ''} [id {i['id']}]{extra(i)}")
+        by_loc.setdefault(i["location"], []).append(f"{i['name']}{f' ({q})' if q else ''} [id {i['id']}]{extra(i)}")
     return "\n".join(f"- {loc}: " + "; ".join(v) for loc, v in sorted(by_loc.items()))
 
 
@@ -207,7 +206,7 @@ def resolve_actions(conn, raw) -> list[dict]:
             name = _text(a["name"])
             size = _num(a.get("size_num"))
             out.append({"type": "item_add", "name": name, "location": loc, "qty_num": _num(a.get("qty_num")), "qty_unit": unit,
-                        "brand": _text(a.get("brand"), 80), "pkg_size": size if size and size > 0 else None,
+                        "pkg_size": size if size and size > 0 else None,
                         "pkg_unit": str(a["size_unit"])[:20] if size and a.get("size_unit") else None,
                         "label": f"Add to the {loc}: {name}"})
         elif kind == "edit_item" and item and item["status"] == "active":

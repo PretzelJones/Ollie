@@ -118,7 +118,7 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   const friIdx = [0, 1, 2, 3, 4, 5, 6].find(i => new Date(Date.now() + i * 864e5).getDay() === 5);      // Friday is covered by the unit tests too
   check(/Marco's|Papa John's|Ledo's/.test(dayRows[friIdx].textContent), "Friday is takeout pizza night");
   click(dayRows[1]); await sleep(800);
-  check($("#sheet").hasAttribute("open") && /Let AI pick/.test($("#sheet").textContent) && !bad($("#sheet").textContent), "tapping a day opens its edit sheet");
+  check($("#sheet").hasAttribute("open") && /Let Ollie Choose/.test($("#sheet").textContent) && !bad($("#sheet").textContent), "tapping a day opens its edit sheet");
   click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "No plan this day")); await sleep(1000);
   check(/Not planned/.test(view()), "'No plan this day' clears it");
   // a brand-new meal typed into a day, saved to "our meals" with ingredients
@@ -153,7 +153,7 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   click([...w.document.querySelectorAll("#view .dayrow")][0]); await sleep(800);
   const ms = $("#sheet").textContent;
   check(/Made/.test(ms) && /Taken out of the pantry/.test(ms) && /4 lb → 1 lb/.test(ms), "the made sheet says what was used");
-  check(!/Make it easier|Let AI pick|No plan this day/.test(ms) && !$("#sheet select"), "and drops the planning buttons and the meal picker");
+  check(!/Make it easier|Let Ollie Choose|No plan this day/.test(ms) && !$("#sheet select"), "and drops the planning buttons and the meal picker");
   const mb = t => [...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === t);
   click([...w.document.querySelectorAll("#sheet .star")][3]); click(mb("Hard"));
   $("#sheet input[type=text]").value = "Brody skipped the crusts";

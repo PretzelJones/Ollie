@@ -772,7 +772,7 @@ def generate(conn, days: list[str], todo: list[str], planner=None) -> dict:
                         picks[d] = {"meal": by_name[name]["name"], "why": str(p.get("why") or "")[:200]}
                         used.add(name)
             except Exception as exc:                          # the plan still gets made
-                note = f"The AI couldn't help just now ({str(exc)[:80]}), so these are picked from the pantry."
+                note = f"Ollie couldn't help just now ({str(exc)[:80]}), so these are picked from the pantry."
         left = [d for d in ai_days if d not in picks]
         if left:
             recent = {r["name"].lower() for r in core.recent_cooked(conn, 14)}

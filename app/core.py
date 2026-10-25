@@ -87,20 +87,15 @@ def list_items(conn, *, location: str | None = None, q: str | None = None, limit
     sql += " ORDER BY location, name COLLATE NOCASE"
     rows = [_item(r) for r in conn.execute(sql, args)]
     if q:
-        # every word of the search, in any order, in the name or the brand, accents and plurals ignored
-        # ('ragu' finds Pasta sauce by Ragú, 'sauce pasta' and 'tomatoes' work too)
+        # every word of the search, in any order, accents and plurals ignored ('sauce pasta', 'tomatoes'), or a name the
+        # family uses for the same food ('ragu' and 'marinara' find Pasta sauce)
         words = [w[:-1] if w.endswith("s") and len(w) > 3 else w for w in re.sub(r"[^a-z0-9 ]+", " ", plain(q)).split()]
-        rows = [i for i in rows if all(w in plain(f"{i['name']} {i.get('brand') or ''}") for w in words)]
+        rows = [i for i in rows if all(w in plain(i["name"]) for w in words) or ingredient_matches(q, i["name"])]
     return rows[:max(1, min(limit, 2000))]
 
 
 def get_item(conn, item_id: int) -> dict | None:
     return _item(conn.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone())
-
-
-def _brand(v) -> str | None:
-    v = " ".join(str(v).split())[:80] if v else None
-    return v or None
 
 
 def _size(v) -> float | None:
@@ -114,27 +109,17 @@ def _size(v) -> float | None:
 def add_item(conn, *, name: str, location: str, qty_num: float | None = None, qty_unit: str | None = None,
              qty_note: str | None = None, category: str | None = None, use_by: str | None = None,
              purchased_at: str | None = None, confidence: float = 1.0, source: str = "manual",
-             brand: str | None = None, pkg_size: float | None = None, pkg_unit: str | None = None) -> dict:
+             pkg_size: float | None = None, pkg_unit: str | None = None) -> dict:
     name = _clean_name(name)
     location = _check_location(location)
     pkg_size = _size(pkg_size)
     ts = now()
     cur = conn.execute(
         "INSERT INTO items(name,key,category,qty_num,qty_unit,qty_note,location,purchased_at,use_by,confidence,"
-        "source,status,created_at,updated_at,brand,pkg_size,pkg_unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?,?)",
+        "source,status,created_at,updated_at,pkg_size,pkg_unit) VALUES(?,?,?,?,?,?,?,?,?,?,?,'active',?,?,?,?)",
         (name, normalize_key(name), category, qty_num, units.canon(qty_unit), _note(qty_note), location, purchased_at, use_by,
-         confidence, source, ts, ts, _brand(brand), pkg_size, units.canon(pkg_unit) if pkg_size else None))
+         confidence, source, ts, ts, pkg_size, units.canon(pkg_unit) if pkg_size else None))
     return get_item(conn, cur.lastrowid)
-
-
-def _brands(old: str | None, new: str | None) -> str | None:
-    """'Great Value' + 'Barilla' -> 'Great Value, Barilla' (each brand once, short)."""
-    out = []
-    for b in (old or "").split(", ") + (new or "").split(", "):
-        b = b.strip()
-        if b and b.lower() not in {x.lower() for x in out}:
-            out.append(b)
-    return _brand(", ".join(out))
 
 
 def _combined(e: dict, n: float, unit: str | None, size: float | None, size_unit: str | None) -> dict | None:
@@ -166,7 +151,7 @@ def _combined(e: dict, n: float, unit: str | None, size: float | None, size_unit
 
 def add_or_merge(conn, *, name: str, location: str, mode: str = "add", qty_num: float | None = None,
                  qty_unit: str | None = None, pkg_size: float | None = None, pkg_unit: str | None = None,
-                 brand: str | None = None, qty_note: str | None = None, source: str = "manual",
+                 qty_note: str | None = None, source: str = "manual",
                  confidence: float = 1.0, purchased_at: str | None = None, use_by: str | None = None) -> tuple[dict, bool]:
     """The one way things enter the pantry. The same food in the same place is one row: mode 'add' (bought more:
     receipt, shopping trip, typed in) adds to its amount, mode 'set' (a shelf photo is a recount) replaces it.
@@ -177,9 +162,9 @@ def add_or_merge(conn, *, name: str, location: str, mode: str = "add", qty_num: 
     existing = find_match(conn, name, location)
     if existing is None:
         return add_item(conn, name=name, location=location, qty_num=qty_num, qty_unit=qty_unit, qty_note=qty_note,
-                        source=source, confidence=confidence, purchased_at=purchased_at, use_by=use_by, brand=brand,
+                        source=source, confidence=confidence, purchased_at=purchased_at, use_by=use_by,
                         pkg_size=pkg_size, pkg_unit=pkg_unit), False
-    fields: dict = {"brand": _brands(existing.get("brand"), brand)}
+    fields: dict = {}
     if qty_num is not None:
         if mode == "set":
             fields.update(qty_num=qty_num, qty_unit=units.canon(qty_unit) or existing["qty_unit"])
@@ -206,7 +191,7 @@ def add_or_merge(conn, *, name: str, location: str, mode: str = "add", qty_num: 
 
 
 _ITEM_FIELDS = ("name", "category", "qty_num", "qty_unit", "qty_note", "location", "purchased_at", "use_by", "confidence",
-                "brand", "pkg_size", "pkg_unit")
+                "pkg_size", "pkg_unit")
 
 
 def update_item(conn, item_id: int, **fields) -> dict | None:
@@ -229,8 +214,6 @@ def update_item(conn, item_id: int, **fields) -> dict | None:
             v = units.canon(v)
         if k == "pkg_size":
             v = _size(v)
-        if k == "brand":
-            v = _brand(v)
         sets.append(f"{k}=?")
         args.append(v)
     if sets:
@@ -558,19 +541,17 @@ def set_pending(conn, batch_id: int, detected: list[dict]) -> list[dict]:
         elif qty is not None and old.get("qty_num") is not None and units.canon(d.get("qty_unit")) == units.canon(old.get("qty_unit")) \
                 and batch["kind"] == "receipt":
             old["qty_num"] += qty                        # two lines of the same food on one receipt: bought both
-            old["brand"] = _brands(old.get("brand"), d.get("brand"))
         elif (qty or 0) > (old.get("qty_num") or 0):
-            merged[key] = {**d, "name": name, "qty_num": qty, "unsure_note": d.get("unsure_note") or old.get("unsure_note"),
-                           "brand": _brands(old.get("brand"), d.get("brand"))}
+            merged[key] = {**d, "name": name, "qty_num": qty, "unsure_note": d.get("unsure_note") or old.get("unsure_note")}
     conn.execute("DELETE FROM pending_items WHERE batch_id=?", (batch_id,))
     for d in merged.values():
         match = find_match(conn, d["name"], batch["location"])
         size = _num(d.get("size_num", d.get("pkg_size")))
         conn.execute(
-            "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,unsure_note,merge_with_item_id,brand,pkg_size,pkg_unit)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,unsure_note,merge_with_item_id,pkg_size,pkg_unit)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
             (batch_id, d["name"], d.get("qty_num"), units.canon(d.get("qty_unit")), _note(d.get("qty_note")), batch["location"],
-             d.get("unsure_note"), match["id"] if match else None, _brand(d.get("brand")), size if size and size > 0 else None,
+             d.get("unsure_note"), match["id"] if match else None, size if size and size > 0 else None,
              units.canon(d.get("size_unit", d.get("pkg_unit"))) if size else None))
     set_status(conn, batch_id, "review")
     return list_pending(conn, batch_id)
@@ -639,7 +620,7 @@ def update_pending(conn, pending_id: int, **fields) -> dict | None:
     _require_review(conn, p["batch_id"])
     sets, args = [], []
     for k, v in fields.items():
-        if k not in ("name", "qty_num", "qty_unit", "qty_note", "location", "decision", "unsure_note", "brand", "pkg_size", "pkg_unit"):
+        if k not in ("name", "qty_num", "qty_unit", "qty_note", "location", "decision", "unsure_note", "pkg_size", "pkg_unit"):
             continue
         if k == "name":
             v = _clean_name(v)
@@ -651,8 +632,6 @@ def update_pending(conn, pending_id: int, **fields) -> dict | None:
             v = units.canon(v)
         if k == "pkg_size":
             v = _size(v)
-        if k == "brand":
-            v = _brand(v)
         sets.append(f"{k}=?")
         args.append(v)
     if sets:
@@ -665,7 +644,7 @@ def update_pending(conn, pending_id: int, **fields) -> dict | None:
 
 
 def add_pending(conn, batch_id: int, *, name: str, qty_num: float | None = None, qty_unit: str | None = None,
-                qty_note: str | None = None, location: str | None = None, brand: str | None = None,
+                qty_note: str | None = None, location: str | None = None,
                 pkg_size: float | None = None, pkg_unit: str | None = None) -> dict:
     batch = _require_review(conn, batch_id)
     name = _clean_name(name)
@@ -673,9 +652,9 @@ def add_pending(conn, batch_id: int, *, name: str, qty_num: float | None = None,
     match = find_match(conn, name, location)
     pkg_size = _size(pkg_size)
     cur = conn.execute(
-        "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,merge_with_item_id,brand,pkg_size,pkg_unit)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (batch_id, name, qty_num, units.canon(qty_unit), qty_note, location, match["id"] if match else None, _brand(brand),
+        "INSERT INTO pending_items(batch_id,name,qty_num,qty_unit,qty_note,location,merge_with_item_id,pkg_size,pkg_unit)"
+        " VALUES(?,?,?,?,?,?,?,?,?)",
+        (batch_id, name, qty_num, units.canon(qty_unit), qty_note, location, match["id"] if match else None,
          pkg_size, units.canon(pkg_unit) if pkg_size else None))
     return next(p for p in list_pending(conn, batch_id) if p["id"] == cur.lastrowid)
 
@@ -694,7 +673,7 @@ def confirm_batch(conn, batch_id: int) -> dict:
                 continue
             _, merged = add_or_merge(conn, name=p["name"], location=p["location"], mode="add" if source == "receipt" else "set",
                                      qty_num=p["qty_num"], qty_unit=p["qty_unit"], pkg_size=p["pkg_size"], pkg_unit=p["pkg_unit"],
-                                     brand=p["brand"], qty_note=p["qty_note"], source=source,
+                                     qty_note=p["qty_note"], source=source,
                                      confidence=0.6 if p["unsure_note"] else 0.9,
                                      purchased_at=now()[:10] if source == "receipt" else None)
             if merged:

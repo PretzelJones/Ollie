@@ -262,7 +262,7 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "skipped_at" not in cols:
         conn.execute("ALTER TABLE plan_days ADD COLUMN skipped_at TEXT")          # "not made": 8 PM leaves it alone
         conn.execute("ALTER TABLE plan_days ADD COLUMN reminded_at TEXT")         # the evening reminder went out
-    # Generic names: 'Spaghetti' with the brand beside it, and how much one package holds.
+    # Generic names ('Spaghetti') and how much one package holds. (brand is unused: the family doesn't track brands.)
     for table in ("items", "pending_items"):
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
         if "brand" not in cols:
