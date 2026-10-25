@@ -127,6 +127,8 @@ def test_not_made_means_8pm_leaves_it_alone(conn):
     assert not v["made"] and v["skipped"]
     plan.mark_made(conn, DAY)                                            # "we made it after all"
     assert plan.day_view(conn, DAY)["made"] and not plan.day_view(conn, DAY)["skipped"]
+    v = plan.skip_day(conn, "2026-10-24")                                # answered the reminder with "not tonight"
+    assert v["skipped"] and not v["made"] and plan.apply_due(conn, datetime(2026, 10, 25, 9, tzinfo=NY)) == []
 
 
 def test_check_in_lists_what_ran_out_and_trash_groups_it_by_meal(conn):

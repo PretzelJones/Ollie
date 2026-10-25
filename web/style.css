@@ -163,3 +163,20 @@ nav#tabs { box-shadow: 0 -2px 12px rgba(60, 40, 20, .06); }
   color: var(--accent); font-weight: 600; border-radius: 8px; }
 .cam-icon.small { width: 20px; height: 20px; }
 .icon-btn { min-height: 44px; min-width: 44px; padding: 0; display: inline-flex; align-items: center; justify-content: center; color: var(--muted); }
+
+/* Review rows: what it is, brand, how many + unit, what one holds */
+.item .fields { grid-template-columns: 96px 1fr; }
+.item .fields .brand { font-size: .9rem; min-height: 40px; }
+.size-row { grid-column: 1 / -1; display: grid; grid-template-columns: auto 96px 1fr; gap: 6px; align-items: center; }
+.size-row .muted { font-size: .9rem; }
+
+/* Needs info + check-in questions */
+.need-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 40px; padding: 4px 12px; font-size: .9rem; font-weight: 600;
+  color: var(--warn); border-color: var(--warn); background: var(--warn-bg); }
+.need-chip .badge { margin-left: 2px; }
+.ask { padding: 10px 0; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.ask .ask { border-top: 0; padding: 0; }
+.ask .chips { margin: 0; }
+.chip.small { min-height: 38px; padding: 4px 14px; font-size: .95rem; }
+.trash-meal { margin: 8px 0; padding: 10px 12px; }
+.trash-meal .rowx:first-of-type { margin-top: 6px; }

@@ -493,6 +493,16 @@ def reminder_due(conn, remind_at: str, now_local: datetime | None = None) -> dic
     return row
 
 
+def skip_day(conn, day: str) -> dict:
+    """'Not making it tonight': the plan stays, but 8 PM won't mark it made (undo it if it was)."""
+    day = _day(day)
+    if _row(conn, day) is None:
+        raise core.PantryError("nothing planned that day")
+    undo_usage(conn, day)
+    conn.execute("UPDATE plan_days SET skipped_at=? WHERE day=?", (core.now(), day))
+    return day_view(conn, day)
+
+
 def mark_reminded(conn, day: str) -> None:
     conn.execute("UPDATE plan_days SET reminded_at=? WHERE day=?", (core.now(), day))
 

@@ -611,6 +611,11 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
         r = plan.mark_made(c, day, by=body.by if body else None)
         return {"used": r["used"], "cook_id": r["cook_id"], "day": plan.day_view(c, day)}
 
+    @app.post("/v1/plan/{day}/not-made", dependencies=api)
+    @synced
+    def plan_not_made(day: str, c=Depends(conn_dep)):
+        return plan.skip_day(c, day)
+
     @app.post("/v1/plan/{day}/undo-made", dependencies=api)
     @synced
     def plan_undo_made(day: str, c=Depends(conn_dep)):
