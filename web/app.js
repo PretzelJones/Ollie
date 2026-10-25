@@ -848,17 +848,26 @@ async function runAction(m, n) {
     plan_made: () => post(`/plan/${a.day}/made`),
     plan_unmade: () => post(`/plan/${a.day}/undo-made`),
     plan_generate: () => api("/plan/generate", { method: "POST", body: { days: a.days, todo: a.todo }, timeout: 120000 }),
+    pending_edit: () => api(`/pending/${a.id}`, { method: "PATCH", body: a.changes }),
+    pending_move: async () => { for (const id of a.ids) await api(`/pending/${id}`, { method: "PATCH", body: { location: a.location } }); },
+    pending_add: () => post(`/batches/${a.batch_id}/pending`, a.fields),
   }[a.type];
   if (!run) return;
   try { await run(); } catch (e) { toast(e.message); return; }
   const done = chat.done.get(m.id) || new Set(); done.add(n); chat.done.set(m.id, done);
   toast("Done");
-  if (done.size === m.actions.length) await resolveActions(m); else renderChat();
+  if (a.type.startsWith("pending_") && state.tab === "review") renderReview();      // the found list behind the chat shows the fix
+  if (done.size === m.actions.length) await resolveActions(m); else chatRedraw();
 }
 
 async function resolveActions(m) {
   try { await api(`/chat/${m.id}/resolve`, { method: "POST" }); } catch { /* the buttons just stay */ }
-  m.actions = []; chat.done.delete(m.id); renderChat();
+  m.actions = []; chat.done.delete(m.id); chatRedraw();
+}
+
+/* The chat shows in the Ollie tab or in the small sheet on the Add screens: redraw whichever is open. */
+function chatRedraw(reload = false) {
+  if (chat.mini) miniChat(); else if (state.tab === "chat") renderChat(reload);
 }
 
 async function deleteMessage(m) {
@@ -866,11 +875,11 @@ async function deleteMessage(m) {
   try { await api(`/chat/${m.id}`, { method: "DELETE" }); chat.selected = null; renderChat(); } catch (e) { toast(e.message); }
 }
 
-function bubble(m) {
+function bubble(m, mini = false) {
   const mine = m.role === "user";
   const done = chat.done.get(m.id) || new Set();
-  const picked = chat.selected === m.id;
-  const pick = ev => { if (ev.target.closest("button") || m.id < 0) return; chat.selected = picked ? null : m.id;
+  const picked = !mini && chat.selected === m.id;
+  const pick = ev => { if (mini || ev.target.closest("button") || m.id < 0) return; chat.selected = picked ? null : m.id;
     chat.draft = $("#view textarea")?.value || ""; renderChat(false); };             // keep anything half-typed
   return h("div", { class: "msgwrap " + (mine ? "me" : "ai") }, h("div", { class: "msg " + (mine ? "me" : "ai") + (picked ? " picked" : ""), onclick: pick },
     h("div", { class: "who" }, mine ? (m.author || "Someone") : assistant.name, " · ", when(m.created_at)),
@@ -881,18 +890,51 @@ function bubble(m) {
     picked ? h("button", { class: "danger msgdel", onclick: () => deleteMessage(m) }, "Delete") : null);
 }
 
-async function sendChat(text) {
+async function sendChat(text, context = null) {
   if (!text.trim() || chat.waiting) return;
   const author = await ensureWho();
+  if (context === "add" && !chat.mini) await miniChat();  // the Who's this? sheet took the small chat's place: bring it back
   chat.messages.push({ id: -1, role: "user", author, text, actions: [], created_at: new Date().toISOString() });
-  chat.waiting = true; chat.error = null; renderChat();
+  chat.waiting = true; chat.error = null; chatRedraw();
   try {
-    const r = await api("/chat", { method: "POST", body: { text, author }, timeout: 90000 });
+    const r = await api("/chat", { method: "POST", body: { text, author, context }, timeout: 90000 });
     chat.messages = chat.messages.filter(m => m.id !== -1).concat(r.reply ? [r.message, r.reply] : [r.message]);
     chat.error = r.error;
   } catch (e) { chat.messages = chat.messages.filter(m => m.id !== -1); chat.error = e.message; chat.draft = text; }
   chat.waiting = false;
-  if (state.tab === "chat") renderChat();
+  chatRedraw();
+}
+
+/* "Ask Ollie" on the Add screens: one slim bar, opens a small chat that sees the photos being checked and can fix them. */
+function askOllieBar(hint) {
+  return h("button", { class: "ask-bar", onclick: miniChat },
+    svgIcon('<path d="M4 5h16v11H10l-4.5 3.5V16H4z"/><path d="M8.5 10.5h.01M12 10.5h.01M15.5 10.5h.01"/>', "ask-icon"),
+    h("span", { class: "grow" }, h("b", {}, "Ask " + assistant.name), h("span", { class: "sub" }, hint)),
+    h("span", { class: "chev", "aria-hidden": "true" }, "›"));
+}
+
+async function miniChat() {
+  const sheet = $("#sheet");
+  const opening = !chat.mini || !sheet.open;
+  chat.mini = true;
+  if (!chat.messages || opening) { try { chat.messages = (await api("/chat")).messages; } catch (e) { toast(e.message); chat.mini = false; return; } }
+  const today = new Date().toDateString();
+  const recent = chat.messages.filter(m => m.id < 0 || new Date(m.created_at).toDateString() === today).slice(-6);
+  const box = h("textarea", { rows: 2, placeholder: "e.g. The sauce is 2 jars, not 1", "aria-label": "Message to " + assistant.name, enterkeyhint: "send",
+    onkeydown: ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); go(); } } });
+  box.value = chat.draft || ""; chat.draft = "";
+  const go = () => { const t = box.value; box.value = ""; sendChat(t, "add"); };
+  const close = () => { chat.mini = false; sheet.close(); if (state.tab === "review") renderReview(); };
+  fill(sheet, h("div", { class: "row" }, h("h2", { class: "grow", style: "margin:0" }, "Ask " + assistant.name), h("button", { onclick: close }, "Close")),
+    h("p", { class: "sub wrap", style: "margin:4px 0 0" }, `${assistant.name} can see what the photos found. Ask a question, or say what to fix: “these go in the freezer”, “that's Alfredo, not pasta sauce”.`),
+    h("div", { class: "chatlog mini" }, recent.map(m => bubble(m, true)),
+      chat.waiting ? h("div", { class: "msg ai" }, h("span", { class: "spinner" }), "Thinking…") : null,
+      chat.error ? h("p", { class: "muted" }, chat.error) : null),
+    h("div", { class: "composer mini" }, box, h("button", { class: "primary", disabled: chat.waiting, onclick: go }, "Send")),
+    h("button", { class: "linkish", style: "display:block;margin:10px auto 0", onclick: () => { close(); setTab("chat"); } }, "Open the full chat"));
+  if (!sheet.open) { sheet.showModal(); sheet.addEventListener("close", () => { chat.mini = false; }, { once: true }); }
+  const log = sheet.querySelector(".chatlog.mini"); if (log) log.scrollTop = log.scrollHeight;
+  if (!chat.waiting) box.focus();
 }
 
 async function renderChat(reload = true) {
@@ -1247,6 +1289,7 @@ async function renderCapture() {
   fill(view,
     h("h1", {}, "Add to the pantry"),
     readyBanner(ready),
+    askOllieBar("Questions, or fixes like “that's 2 jars”"),
     h("section", { class: "step" },
       h("div", { class: "step-label" }, h("span", { class: "step-n" }, "1"), "What are you adding?"),
       h("div", { class: "tiles", role: "group", "aria-label": "What are you adding" },
@@ -1320,6 +1363,7 @@ async function renderReview() {
   for (const b of batches) cards.push(await batchCard(b));
   fill(view, h("button", { class: "back-link", onclick: () => setTab("capture") }, "‹ Add to the pantry"),
     h("h1", {}, "Check what we found"),
+    batches.some(b => b.status === "review") ? askOllieBar("Tell Ollie what to fix, or ask about an item") : null,
     h("datalist", { id: "unitwords" }, PACKAGE_WORDS.map(u => h("option", { value: u }))),
     cards.length ? cards : h("p", { class: "muted" }, "Nothing waiting. Take some photos on the Add tab."));
   if (batches.some(b => b.status === "processing")) state.polling = setTimeout(() => { if (state.tab === "review") renderReview(); }, 2000);

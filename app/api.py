@@ -199,6 +199,7 @@ class ShopFinish(BaseModel):
 class ChatSay(BaseModel):
     text: str
     author: str | None = None
+    context: str | None = None                   # "add": asked from the Add screens (Ollie sees the photos being checked)
 
 
 class PendingPatch(BaseModel):
@@ -948,7 +949,8 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
             history = core.chat_list(conn, limit=12)
             mine = core.chat_add(conn, role="user", text=body.text, author=body.author)
             capped = settings.daily_chat_cap > 0 and core.calls_today(conn, "chat") >= settings.daily_chat_cap
-            prompt = None if capped else chatmod.build_prompt(conn, history, mine["text"], mine["author"], settings.assistant_name)
+            prompt = None if capped else chatmod.build_prompt(conn, history, mine["text"], mine["author"], settings.assistant_name,
+                                                               context="add" if body.context == "add" else None)
         if capped:
             return {"message": mine, "reply": None, "error": "That's all the chat with Ollie for today."}
         try:

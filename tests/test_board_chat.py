@@ -192,3 +192,27 @@ def test_chat_can_do_what_the_buttons_do(conn):
     out = chat.resolve_actions(conn, raw)
     assert [a["type"] for a in out] == ["weekly_day", "plan_made", "plan_note", "plan_generate", "meal_edit", "list_add"]
     assert out[0]["day"] == 0 and out[3]["todo"] == [day] and out[3]["confirm"] and out[4]["changes"] == {"ingredients": ["1 lb ground beef"]}
+
+
+def test_add_screen_chat_sees_and_fixes_what_the_photos_found(client, scripted):
+    from tests.conftest import jpeg
+    scripted.items = [{"name": "Pasta sauce", "qty_num": 1, "qty_unit": "jar"}, {"name": "Mystery tub", "unsure_note": "label hidden"}]
+    b = client.post("/v1/batches", json={"location": "pantry"}, headers=H).json()
+    client.post(f"/v1/batches/{b['id']}/photos", files={"photo": ("a.jpg", jpeg(), "image/jpeg")}, headers=H)
+    client.post(f"/v1/batches/{b['id']}/process", headers=H)
+    conn = client.app.state.conn
+    sauce, tub = core.list_pending(conn, b["id"])
+    p = chat.build_prompt(conn, [], "the sauce is 2 jars", "Sean", context="add")
+    assert f"Pasta sauce (1 jar; size not found) [pending {sauce['id']}]" in p and f"[batch {b['id']}]" in p and "edit_pending" in p
+    assert "edit_pending" not in chat.build_prompt(conn, [], "hi", "Sean")                     # only on the Add screens
+    acts = chat.resolve_actions(conn, [
+        {"type": "edit_pending", "id": sauce["id"], "qty_num": 2, "size_num": 24, "size_unit": "oz"},
+        {"type": "drop_pending", "id": tub["id"]},
+        {"type": "move_pending", "ids": [sauce["id"], tub["id"]], "location": "fridge"},
+        {"type": "add_pending", "batch": b["id"], "name": "Alfredo sauce", "qty_num": 1, "qty_unit": "jar"},
+        {"type": "edit_pending", "id": 99999, "name": "nope"},                                  # made-up id: dropped
+        {"type": "add_pending", "batch": b["id"], "name": "Coke Zero"}])                        # drinks aren't tracked
+    assert [a["type"] for a in acts] == ["pending_edit", "pending_edit", "pending_move", "pending_add"]
+    assert acts[0]["label"] == "Pasta sauce: amount 2 jars · 24 oz each" and acts[1]["changes"] == {"decision": "delete"}
+    client.post(f"/v1/batches/{b['id']}/confirm", headers=H)
+    assert chat.resolve_actions(conn, [{"type": "drop_pending", "id": sauce["id"]}]) == []     # already saved: nothing to fix

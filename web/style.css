@@ -253,6 +253,17 @@ button.linkish.danger-link { color: var(--bad); }
 a.store-link { display: inline-block; margin-top: 2px; padding: 4px 0; font-size: .85rem; font-weight: 600; color: var(--accent); text-decoration: none; }
 a.store-link:active { opacity: .6; }
 
+/* "Ask Ollie" on the Add screens: one slim bar, then a small chat sheet */
+.ask-bar { display: flex; width: 100%; align-items: center; gap: 10px; text-align: left; margin: 6px 0 2px; padding: 8px 12px;
+  min-height: 0; border-radius: 14px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
+.ask-bar b { font-size: .95rem; color: var(--accent); }
+.ask-bar .sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ask-bar .grow { flex: 1; min-width: 0; }
+.ask-icon { width: 26px; height: 26px; flex: none; fill: none; stroke: var(--accent); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.chatlog.mini { max-height: 46vh; overflow-y: auto; margin: 10px 0; }
+.chatlog.mini:empty { display: none; }
+.composer.mini { position: static; background: none; padding: 0; }
+
 /* Chat: older talk folded away */
 details.earlier { margin: 8px 0; }
 details.earlier > summary { cursor: pointer; color: var(--muted); font-size: .9rem; }

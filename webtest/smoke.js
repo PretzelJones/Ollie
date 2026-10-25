@@ -42,6 +42,11 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   tab("capture"); await sleep(1000);
   check(/Add to the pantry/.test(view()) && /What are you adding\?/.test(view()) && /Where are you\?/.test(view()) && !bad(view()), "capture screen shows its steps");
   check(!segBtn("Counter") && !!segBtn("Fridge") && !!segBtn("Freezer") && !!segBtn("Pantry"), "places are Fridge, Freezer, Pantry");
+  click($("#view .ask-bar")); await sleep(800);
+  check($("#sheet").hasAttribute("open") && /Ask Ollie/.test($("#sheet").textContent) && !!$("#sheet textarea") && !bad($("#sheet").textContent),
+    "'Ask Ollie' on the Add screen opens a small chat");
+  click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "Close")); await sleep(300);
+  $("#sheet").removeAttribute("open");
   click(tileBtn("Receipt")); await sleep(300);
   check(/receipt/i.test(view()) && !/Where are you\?/.test(view()) && !bad(view()), "receipt mode hides the place step (no 'null')");
   click(tileBtn("Shelf photos")); await sleep(300);

@@ -75,6 +75,16 @@ FORMAT = (
     '  {"type":"remove_rule","id":N}  drop a family rule'
 )
 
+ADD_FORMAT = (
+    "\nPHOTOS BEING CHECKED (when listed above; these are NOT in the pantry yet, use these actions for them, never edit_item):\n"
+    '  {"type":"edit_pending","id":N,"name":str?,"qty_num":number?,"qty_unit":str?,"size_num":number?,"size_unit":str?,'
+    '"location":"fridge|freezer|pantry|counter"?}  fix something the photo found ([pending N]); qty = packages, size = one package\n'
+    '  {"type":"drop_pending","id":N}  don\'t save this one    {"type":"keep_pending","id":N}  save it after all\n'
+    '  {"type":"move_pending","ids":[N],"location":str}  several found items go somewhere else\n'
+    '  {"type":"add_pending","batch":N,"name":str,"qty_num":number|null,"qty_unit":str|null,"size_num":number|null,'
+    '"size_unit":str|null}  something the photo missed'
+)
+
 
 def _qty(i: dict) -> str:
     return units.describe(i)
@@ -88,7 +98,7 @@ def _items_text(items: list[dict], extra=lambda i: "") -> str:
     return "\n".join(f"- {loc}: " + "; ".join(v) for loc, v in sorted(by_loc.items()))
 
 
-def build_prompt(conn, history: list[dict], text: str, author: str | None, name: str = "Ollie") -> str:
+def build_prompt(conn, history: list[dict], text: str, author: str | None, name: str = "Ollie", context: str | None = None) -> str:
     board = core.board_list(conn, done_limit=0)["open"]
     meals = core.list_family_meals(conn)
     recent = core.recent_cooked(conn, 14)
@@ -143,11 +153,16 @@ def build_prompt(conn, history: list[dict], text: str, author: str | None, name:
         texts = [p["text"] for p in prefs if p["kind"] == kind]
         if texts:
             lines.append(f"{label}: " + "; ".join(texts))
+    if context == "add":
+        found = pending_text(conn)
+        lines += ["", "RIGHT NOW: this person is on the Add screen, photographing shelves or a receipt and checking what was found "
+                  "before it's saved. Answer in one or two short sentences and propose fixes to the found items when they ask.",
+                  "PHOTOS BEING CHECKED (found, not saved yet):", found or "- nothing waiting to be checked"]
     lines += ["", "CONVERSATION SO FAR:"]
     for m in history:
         who = name if m["role"] == "assistant" else (m.get("author") or "Family")
         lines.append(f"{who}: {m['text'][:600]}")
-    lines += [f"{author or 'Family'} (new message): {text}", "", FORMAT]
+    lines += [f"{author or 'Family'} (new message): {text}", "", FORMAT + (ADD_FORMAT if context == "add" else "")]
     return "\n".join(lines)
 
 
@@ -341,7 +356,79 @@ def resolve_actions(conn, raw) -> list[dict]:
             if r:
                 out.append({"type": "rule_remove", "id": r["id"], "label": f"Drop the rule: {r['person']} skips {r['keyword']}",
                             "confirm": f"Drop the rule that {r['person']} skips {r['keyword']} meals?"})
-    return out[:6]
+        elif kind in ("edit_pending", "drop_pending", "keep_pending", "move_pending", "add_pending"):
+            out += _pending_action(conn, kind, a)
+    return out[:8]
+
+
+# ----------------------------------------------- photos being checked (the Add screens)
+
+def _pending(conn, pid) -> dict | None:
+    """A found-but-not-saved item, only while its batch is still being checked."""
+    r = conn.execute("SELECT p.*, b.status AS batch_status FROM pending_items p JOIN capture_batches b ON b.id=p.batch_id "
+                     "WHERE p.id=?", (pid,)).fetchone() if pid is not None else None
+    return dict(r) if r and r["batch_status"] == "review" else None
+
+
+def _pending_changes(a: dict) -> dict:
+    ch = {}
+    if _text(a.get("name")):
+        ch["name"] = _text(a["name"])
+    if _num(a.get("qty_num")) is not None:
+        ch["qty_num"] = _num(a["qty_num"])
+    if _text(a.get("qty_unit"), 20):
+        ch["qty_unit"] = _text(a["qty_unit"], 20)
+    if _num(a.get("size_num")):
+        ch["pkg_size"], ch["pkg_unit"] = _num(a["size_num"]), _text(a.get("size_unit"), 20) or "oz"
+    if a.get("location") in LOCATIONS:
+        ch["location"] = a["location"]
+    return ch
+
+
+def _pending_action(conn, kind: str, a: dict) -> list[dict]:
+    if kind == "move_pending":
+        ps = [p for p in (_pending(conn, _int(i)) for i in (a.get("ids") or [])[:40]) if p]
+        if not ps or a.get("location") not in LOCATIONS:
+            return []
+        return [{"type": "pending_move", "ids": [p["id"] for p in ps], "location": a["location"],
+                 "label": f"Put {len(ps)} item{'s' if len(ps) > 1 else ''} in the {a['location']}"}]
+    if kind == "add_pending":
+        b = core.get_batch(conn, _int(a.get("batch"))) if _int(a.get("batch")) is not None else None
+        ch = _pending_changes(a)
+        if not b or b["status"] != "review" or "name" not in ch or sections.is_drink(ch["name"]):
+            return []
+        return [{"type": "pending_add", "batch_id": b["id"], "fields": ch, "label": f"Add to what was found: {ch['name']}"}]
+    p = _pending(conn, _int(a.get("id")))
+    if p is None:
+        return []
+    if kind == "drop_pending":
+        return [{"type": "pending_edit", "id": p["id"], "changes": {"decision": "delete"}, "label": f"Don't save: {p['name']}"}]
+    if kind == "keep_pending":
+        return [{"type": "pending_edit", "id": p["id"], "changes": {"decision": "keep"}, "label": f"Save it after all: {p['name']}"}]
+    ch = _pending_changes(a)
+    if not ch:
+        return []
+    shape = {**p, **ch}
+    what = ([f"call it {ch['name']}"] if "name" in ch else []) \
+        + ([f"amount {units.describe(shape) or 'not set'}"] if {"qty_num", "qty_unit", "pkg_size"} & set(ch) else []) \
+        + ([f"goes in the {ch['location']}"] if "location" in ch else [])
+    return [{"type": "pending_edit", "id": p["id"], "changes": ch, "label": f"{p['name']}: {', '.join(what)}"}]
+
+
+def pending_text(conn) -> str:
+    """What the photos found that's waiting to be checked, with ids, for the Add screens' chat."""
+    lines = []
+    for b in core.list_batches(conn, status="review"):
+        where = "Receipt" if b["kind"] == "receipt" else f"{b['location'].capitalize()} photos"
+        rows = []
+        for p in core.list_pending(conn, b["id"]):
+            bits = [x for x in (p["amount_text"], p["location"] if b["kind"] == "receipt" else None,
+                                f"not sure: {p['unsure_note']}" if p["unsure_note"] else None,
+                                f"already have {p['merge_amount_text'] or 'some'}" if p["merge_with_item_id"] else None,
+                                "size not found" if p["size_missing"] else None, "NOT saving" if p["decision"] == "delete" else None) if x]
+            rows.append(f"{p['name']}{' (' + '; '.join(bits) + ')' if bits else ''} [pending {p['id']}]")
+        lines.append(f"- {where} [batch {b['id']}]: " + ("; ".join(rows) or "nothing found"))
+    return "\n".join(lines)
 
 
 def parse_reply(text: str) -> tuple[str, list]:
