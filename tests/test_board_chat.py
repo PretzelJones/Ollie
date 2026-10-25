@@ -228,3 +228,17 @@ def test_ask_ollie_on_the_add_screens_is_its_own_thread(client):
     assert client.get("/v1/chat?thread=add", headers=H).json()["messages"] == []
     assert len(client.get("/v1/chat", headers=H).json()["messages"]) >= 1
     assert client.delete("/v1/chat", headers=H).json()["removed"] >= 1
+
+
+def test_chat_sees_and_changes_sides(conn):
+    from app import plan
+    from datetime import date, timedelta
+    d1, d2 = (date.today() + timedelta(days=1)).isoformat(), (date.today() + timedelta(days=2)).isoformat()
+    plan.set_day(conn, d1, meal_id=core.add_family_meal(conn, name="Tacos", ingredients=["taco shells"])["id"])
+    acts = chat.resolve_actions(conn, [{"type": "add_side", "date": d1, "name": "Garlic bread", "have": True},
+                                       {"type": "add_side", "date": d2, "name": "Corn"},          # nothing planned that day
+                                       {"type": "remove_side", "date": d1, "name": "Salad"},
+                                       {"type": "remove_side", "date": d1, "name": "Caviar"}])    # not a side that day
+    assert [a["type"] for a in acts] == ["side_add", "side_remove"] and acts[0]["have"] is True
+    plan.add_side(conn, d1, "Garlic bread", have=True)
+    assert "Tacos with Salad and Garlic bread" in chat.build_prompt(conn, [], "hi", "Sean")

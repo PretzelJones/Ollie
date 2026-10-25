@@ -286,3 +286,10 @@ details.earlier > summary { cursor: pointer; color: var(--muted); font-size: .9r
 .sheet-actions { position: sticky; bottom: -18px; display: grid; gap: 8px; margin: 14px -18px -18px; padding: 12px 18px 18px;
   background: var(--card); border-top: 1px solid var(--line); }
 .need-row .name::first-letter { text-transform: uppercase; }
+
+/* sides on a day */
+.sides { margin-top: 14px; }
+.side-row { min-height: 52px; }
+.side-btns { margin-top: 8px; }
+.side-btns button { min-height: 44px; font-size: .95rem; }
+.side-choice button, .side-btns button { padding: 6px 8px; font-size: .95rem; white-space: nowrap; }

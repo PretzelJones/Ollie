@@ -121,6 +121,11 @@ class NewRule(BaseModel):
     home_only: bool = False
 
 
+class NewSide(BaseModel):
+    name: str
+    have: bool = False
+
+
 class NeedsAdd(BaseModel):
     days: list[str]
     names: list[str]
@@ -581,7 +586,29 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @synced
     def get_plan(days: str, c=Depends(conn_dep)):
         plan.apply_due(c)
-        return plan.week(c, [d for d in days.split(",") if d][:14])
+        ds = [d for d in days.split(",") if d][:14]
+        plan.fill_sides(c, ds)                    # dinners planned before sides existed get a suggested one
+        return plan.week(c, ds)
+
+    @app.get("/v1/plan/side-options", dependencies=api)
+    @synced
+    def side_options(c=Depends(conn_dep)):
+        return {"options": plan.side_options(c)}
+
+    @app.post("/v1/plan/{day}/sides", dependencies=api)
+    @synced
+    def add_side(day: str, body: NewSide, c=Depends(conn_dep)):
+        return plan.add_side(c, day, body.name, body.have)
+
+    @app.delete("/v1/plan/{day}/sides", dependencies=api)
+    @synced
+    def remove_side(day: str, name: str, c=Depends(conn_dep)):
+        return plan.remove_side(c, day, name)
+
+    @app.post("/v1/plan/{day}/sides/another", dependencies=api)
+    @synced
+    def another_side(day: str, c=Depends(conn_dep)):
+        return plan.another_side(c, day)
 
     @app.get("/v1/plan/needs", dependencies=api)
     @synced

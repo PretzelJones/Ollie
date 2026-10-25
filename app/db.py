@@ -262,6 +262,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "skipped_at" not in cols:
         conn.execute("ALTER TABLE plan_days ADD COLUMN skipped_at TEXT")          # "not made": 8 PM leaves it alone
         conn.execute("ALTER TABLE plan_days ADD COLUMN reminded_at TEXT")         # the evening reminder went out
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(plan_days)")}
+    if "sides" not in cols:
+        conn.execute("ALTER TABLE plan_days ADD COLUMN sides TEXT")             # JSON list of sides; NULL = nobody (or the app) has picked yet
     cols = {r[1] for r in conn.execute("PRAGMA table_info(chat_messages)")}
     if "thread" not in cols:
         conn.execute("ALTER TABLE chat_messages ADD COLUMN thread TEXT NOT NULL DEFAULT 'main'")    # 'add' = Ask Ollie on the Add screens

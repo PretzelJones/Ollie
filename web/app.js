@@ -558,6 +558,7 @@ function tonightCard(d) {
   return h("div", { class: "card tonight" },
     h("div", { class: "tag" }, (d.made ? "Tonight's dinner" : "Tonight") + (takeout && p.why ? " · " + p.why : "")),
     h("div", { class: "sugg-name" }, p.title),
+    sidesLine(d) ? h("span", { class: "sub" }, sidesLine(d)) : null,
     swapLines(d),
     p.note ? h("span", { class: "sub" }, p.note) : null,
     status);
@@ -578,6 +579,7 @@ function weekCard(W, days) {
     return h("div", { class: "rowx dayrow", onclick: () => daySheet(d, W, days, i, go) },
       h("div", { class: "daylabel" }, dayName(d.day, i)),
       h("span", { class: "name" }, p ? p.title : h("span", { class: "muted" }, "Not planned"),
+        p && sidesLine(d) ? h("span", { class: "sub" }, sidesLine(d)) : null,
         p ? swapLines(d) : null,
         p && d.made ? h("span", { class: "sub" }, p.kind === "takeout" ? "Ordered" : d.auto && !d.reviewed ? "Made · marked at 8 PM" : "Made") : null,
         p && d.skipped ? h("span", { class: "sub" }, "Not made") : null,
@@ -635,6 +637,57 @@ async function whatWeNeedSheet(days, title, sub) {
       h("button", { style: "width:100%", onclick: () => sheet.close() }, items.some(e => !e.on_list) ? "Not now" : "Done")));
 }
 
+const sidesLine = d => d.sides && d.sides.length ? "with " + d.sides.map(x => x.name.toLowerCase()).join(" and ") : null;
+const SIDE_STATUS = { pantry: "In the pantry", have: "We have it", buy: "Need to buy" };
+
+/* Sides on a day: what's planned (with where it comes from), swap the suggestion, add one. */
+function sidesBlock(d, W, days, i, go) {
+  const again = r => daySheet(r, W, days, i, go);
+  const call = async (path, opts) => { try { again(await api(`/plan/${d.day}/${path}`, opts)); } catch (e) { toast(e.message); } };
+  const hasSuggestion = d.sides.some(x => x.auto);
+  return h("div", { class: "sides" },
+    h("div", { class: "sec-title" }, "Sides"),
+    d.sides.length ? d.sides.map(sd => h("div", { class: "rowx side-row" },
+      h("span", { class: "name" }, sd.name, h("span", { class: "sub" }, (sd.auto ? "Suggested · " : "") + SIDE_STATUS[sd.status])),
+      h("button", { class: "reg-x", "aria-label": "Take off " + sd.name, onclick: () => call(`sides?name=${encodeURIComponent(sd.name)}`, { method: "DELETE" }) }, "✕")))
+      : h("p", { class: "sub wrap", style: "margin:2px 0 6px" }, "No side yet."),
+    h("div", { class: "row side-btns" },
+      h("button", { class: "grow", onclick: () => sideSheet(d, W, days, i, go) }, "+ Add a side"),
+      hasSuggestion || !d.sides.length ? h("button", { class: "grow", onclick: () => call("sides/another", { method: "POST" }) }, d.sides.length ? "Try another" : "Suggest one") : null));
+}
+
+/* Pick a side: tap one from the pantry, or type one that isn't listed and say whether we have it. */
+async function sideSheet(d, W, days, i, go) {
+  const sheet = $("#sheet");
+  let options = [];
+  try { options = (await api("/plan/side-options")).options; } catch { /* typing still works */ }
+  const input = h("input", { type: "text", placeholder: "Search the pantry or type a side", "aria-label": "Side", autocomplete: "off", enterkeyhint: "search" });
+  const results = h("div", {}), typed = h("div", {});
+  const back = r => daySheet(r || d, W, days, i, go);
+  const add = async (name, have) => {
+    try { back(await api(`/plan/${d.day}/sides`, { method: "POST", body: { name, have } })); } catch (e) { toast(e.message); }
+  };
+  const taken = new Set(d.sides.map(x => x.name.toLowerCase()));
+  const draw = () => {
+    const q = input.value.trim().toLowerCase();
+    const shown = options.filter(o => !taken.has(o.toLowerCase()) && (!q || o.toLowerCase().includes(q)));
+    fill(results, shown.length ? [h("div", { class: "sec-title", style: "margin-top:12px" }, q ? "In the pantry" : "From the pantry"),
+      shown.slice(0, 40).map(o => h("button", { class: "action-row", onclick: () => add(o, false) }, h("span", { class: "grow" }, o), h("span", { class: "chev", "aria-hidden": "true" }, "+")))] : null);
+    const exact = options.some(o => o.toLowerCase() === q);
+    fill(typed, q && !exact ? h("div", { class: "card", style: "margin-top:12px" },
+      h("div", { style: "font-weight:600" }, `Not listed? Add “${input.value.trim()}”`),
+      h("p", { class: "sub wrap", style: "margin:2px 0 10px" }, "Is it something we already have?"),
+      h("div", { class: "row side-choice" },
+        h("button", { class: "primary grow", onclick: () => add(input.value.trim(), true) }, "We have it"),
+        h("button", { class: "grow", onclick: () => add(input.value.trim(), false) }, "Need to buy"))) : null);
+  };
+  input.addEventListener("input", draw); draw();
+  fill(sheet, h("div", { class: "row" }, h("button", { class: "back-link", onclick: () => back() }, "‹ Back"), h("h2", { class: "grow", style: "margin:0;text-align:center" }, "Add a side")),
+    h("p", { class: "sub wrap", style: "margin:2px 0 8px" }, `For ${d.plan.title} · ${dayName(d.day, i)}`),
+    input, results, typed);
+  if (!sheet.open) sheet.showModal();
+}
+
 /* "lettuce, sour cream" / "lettuce, sour cream and 2 more" (the list line names, without amounts) */
 function listWords(names) {
   const plain = names.map(n => n.replace(/^[\d½¼¾\/.\s]+(?:(?:fl\.?\s*)?oz|lbs?|pounds?|cups?|cans?|jars?|box(?:es)?|bags?|packages?)?\.?\s+(?:of\s+)?/i, ""));
@@ -670,6 +723,7 @@ async function daySheet(d, W, days, i, go) {
   fill(sheet, h("h2", { style: "margin-top:0" }, dayName(d.day, i)), mealList,
     h("label", {}, "Meal"), meal, known, isNew, h("label", {}, "Note (optional)"), note,
     p ? h("div", { style: "margin-top:6px" }, swapLines(d)) : null,
+    p && p.kind !== "takeout" ? sidesBlock(d, W, days, i, go) : null,
     p?.why ? h("div", { class: "sub wrap" }, "Why: " + p.why) : null,
     h("div", { class: "row", style: "margin-top:16px" },
       h("button", { class: "primary grow", onclick: async () => {
@@ -888,6 +942,8 @@ async function runAction(m, n) {
     plan_note: () => api(`/plan/${a.day}/note`, { method: "PATCH", body: { note: a.note } }),
     plan_made: () => post(`/plan/${a.day}/made`),
     plan_unmade: () => post(`/plan/${a.day}/undo-made`),
+    side_add: () => post(`/plan/${a.day}/sides`, { name: a.name, have: a.have }),
+    side_remove: () => api(`/plan/${a.day}/sides?name=${encodeURIComponent(a.name)}`, { method: "DELETE" }),
     plan_generate: () => api("/plan/generate", { method: "POST", body: { days: a.days, todo: a.todo }, timeout: 120000 }),
     pending_edit: () => api(`/pending/${a.id}`, { method: "PATCH", body: a.changes }),
     pending_move: async () => { for (const id of a.ids) await api(`/pending/${id}`, { method: "PATCH", body: { location: a.location } }); },

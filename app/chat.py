@@ -57,6 +57,8 @@ FORMAT = (
     "DINNER\n"
     '  {"type":"plan_day","date":"YYYY-MM-DD","meal":str,"note":str|null}  set the dinner plan for a day (a meal name or anything typed)\n'
     '  {"type":"clear_day","date":"YYYY-MM-DD"}  nothing planned that day\n'
+    '  {"type":"add_side","date":"YYYY-MM-DD","name":str,"have":bool}  a side with that day\'s dinner (have=true if they say they already have it)\n'
+    '  {"type":"remove_side","date":"YYYY-MM-DD","name":str}  take a side off that day\n'
     '  {"type":"plan_week","dates":["YYYY-MM-DD"]}  let the app plan these days (only days in the next 7)\n'
     '  {"type":"day_note","date":"YYYY-MM-DD","note":str}  the note on a planned day\n'
     '  {"type":"mark_made","date":"YYYY-MM-DD"}  that day\'s planned meal was made (takes its amounts out of the pantry)\n'
@@ -123,7 +125,8 @@ def build_prompt(conn, history: list[dict], text: str, author: str | None, name:
         if not p:
             return f"{date.fromisoformat(d).strftime('%a %Y-%m-%d')}: not planned"
         state = " (made)" if dd["made"] and p["kind"] != "takeout" else (" (ordered)" if dd["made"] else "")
-        return f"{date.fromisoformat(d).strftime('%a %Y-%m-%d')}: {p['title']}{state}{' - note: ' + p['note'] if p['note'] else ''}"
+        sides = f" with {' and '.join(x['name'] for x in dd['sides'])}" if dd.get("sides") else ""
+        return f"{date.fromisoformat(d).strftime('%a %Y-%m-%d')}: {p['title']}{sides}{state}{' - note: ' + p['note'] if p['note'] else ''}"
 
     lines = [
         "Today is " + today.strftime("%A %Y-%m-%d") + ".",
@@ -356,6 +359,17 @@ def resolve_actions(conn, raw) -> list[dict]:
             if r:
                 out.append({"type": "rule_remove", "id": r["id"], "label": f"Drop the rule: {r['person']} skips {r['keyword']}",
                             "confirm": f"Drop the rule that {r['person']} skips {r['keyword']} meals?"})
+        elif kind == "add_side" and d and _text(a.get("name"), 60):
+            cur = plan.day_view(conn, d.isoformat())
+            if cur["plan"] and cur["plan"]["kind"] != "takeout":
+                nm = _text(a["name"], 60)
+                out.append({"type": "side_add", "day": d.isoformat(), "name": nm, "have": bool(a.get("have")),
+                            "label": f"Add {nm} to {cur['plan']['title']} ({_dlabel(d)})"})
+        elif kind == "remove_side" and d and _text(a.get("name"), 60):
+            cur = plan.day_view(conn, d.isoformat())
+            if any(x["name"].lower() == a["name"].strip().lower() for x in cur["sides"]):
+                out.append({"type": "side_remove", "day": d.isoformat(), "name": _text(a["name"], 60),
+                            "label": f"Take {_text(a['name'], 60)} off {_dlabel(d)}"})
         elif kind in ("edit_pending", "drop_pending", "keep_pending", "move_pending", "add_pending"):
             out += _pending_action(conn, kind, a)
     return out[:8]
