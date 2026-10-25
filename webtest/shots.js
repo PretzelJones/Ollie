@@ -49,7 +49,6 @@ const post = (p, b) => fetch(BASE + "/v1" + p, { method: "POST", headers: hdr, b
   await page.keyboard.press("Escape");
   page.on("dialog", d => d.accept("Elizabeth"));
   for (const t of ["diapers", "paper towels", "Kids want the strawberry yogurt again"]) await post("/board", { text: t, author: "Sean" });
-  await page.click('#tabs button[data-tab="board"]'); await shot("9-board");
   await page.click('#tabs button[data-tab="chat"]'); await shot("10-chat-empty");
   await page.fill("#view textarea", "We're out of milk. What can I make tonight with the shells?");
   await page.click("text=Send"); await page.waitForTimeout(500);

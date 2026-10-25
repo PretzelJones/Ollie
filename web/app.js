@@ -133,7 +133,9 @@ function shrink(file) {
 }
 
 /* --------------------------------------------------------------- state */
-const state = { tab: "capture", planBusy: false, mode: store.get("mode", "shelf"), location: store.get("location", "fridge"),
+const CAPTURE_PLACES = ["fridge", "freezer", "pantry"];                  // photos are taken in these (no "counter")
+const state = { tab: "dinner", planBusy: false, mode: store.get("mode", "shelf"),
+                location: CAPTURE_PLACES.includes(store.get("location", "fridge")) ? store.get("location", "fridge") : "fridge",
                 taken: store.get("taken", 0), pantryFilter: "all", pantryQuery: "", polling: null, selecting: false, selected: new Set() };
 
 function setTab(tab) {
@@ -141,9 +143,10 @@ function setTab(tab) {
   document.body.dataset.view = tab;                        // each tab has its own colours and background (themes.css)
   const bg = getComputedStyle(document.body).getPropertyValue("--bg").trim();
   if (bg) $('meta[name="theme-color"]')?.setAttribute("content", bg);
-  document.querySelectorAll("#tabs button").forEach(b => { if (b.dataset.tab === tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
+  const lit = tab === "review" ? "capture" : tab;                // Review lives under Add
+  document.querySelectorAll("#tabs button").forEach(b => { if (b.dataset.tab === lit) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   clearTimeout(state.polling);
-  ({ dinner: renderDinner, board: renderBoard, chat: renderChat, list: renderList, capture: renderCapture, review: renderReview, pantry: renderPantry })[tab]();
+  ({ dinner: renderDinner, chat: renderChat, list: renderList, capture: renderCapture, review: renderReview, pantry: renderPantry })[tab]();
 }
 
 /* --------------------------------------------------------------- dinner */
@@ -387,29 +390,49 @@ async function renderDinner() {
   const moods = [["quicker", "Something quicker"], ["different", "Something different"], ["low_energy", "We're out of energy"]];
   const today = W && W.days[0];
   const review = W && W.to_review && W.to_review.day !== days[0] ? W.to_review : null;      // tonight's shows on its own card
-  fill(view, h("h1", {}, "Dinner"),
+  const done = today && today.made;                   // dinner's settled: no "want something else?" any more
+  fill(view, h("div", { class: "row" }, h("h1", { class: "grow" }, "Dinner"),
+      h("button", { class: "header-btn", onclick: mealsSheet }, bookIcon(), "Meals & family")),
     review ? reviewCard(review) : null,
     W && W.to_rate && !review && store.get("rateskip", "") !== W.to_rate.day + ":" + W.to_rate.meal_id ? ratePrompt(W.to_rate) : null,
     today && today.plan ? tonightCard(today) : null,
     await reminderOffer(),
+    done ? null : h("div", { class: "ideas" },
+      h("h2", {}, today && today.plan ? "Want something else tonight?" : "Need an idea for tonight?"),
+      dinner.ideas.length ? null : h("button", { class: "btn" + (today && today.plan ? "" : " primary"), style: "width:100%", disabled: dinner.loading, onclick: () => askDinner("normal") },
+        dinner.loading ? [h("span", { class: "spinner" }), "Thinking…"] : "Give me ideas"),
+      dinner.error ? h("p", { class: "muted" }, "Couldn't get ideas: " + dinner.error) : null,
+      dinner.loading && dinner.ideas.length ? h("p", { class: "muted" }, [h("span", { class: "spinner" }), "Thinking…"]) : null,
+      dinner.note ? h("p", { class: "muted" }, dinner.note) : null,
+      dinner.ideas.map(ideaCard),
+      dinner.ideas.length ? h("div", { class: "chips" }, moods.map(([m, label]) => h("button", { class: "chip", disabled: dinner.loading, onclick: () => askDinner(m) }, label))) : null),
     W ? weekCard(W, days) : null,
-    h("button", { style: "width:100%", onclick: madeElseSheet }, "+ We made something else (dessert, baking…)"),
-    h("h2", {}, today && today.plan ? "Want something else tonight?" : "Need an idea for tonight?"),
-    dinner.ideas.length ? null : h("button", { class: "btn" + (today && today.plan ? "" : " primary"), style: "width:100%", disabled: dinner.loading, onclick: () => askDinner("normal") },
-      dinner.loading ? [h("span", { class: "spinner" }), "Thinking…"] : "Give me ideas"),
-    dinner.error ? h("p", { class: "muted" }, "Couldn't get ideas: " + dinner.error) : null,
-    dinner.loading && dinner.ideas.length ? h("p", { class: "muted" }, [h("span", { class: "spinner" }), "Thinking…"]) : null,
-    dinner.note ? h("p", { class: "muted" }, dinner.note) : null,
-    dinner.ideas.map(ideaCard),
-    dinner.ideas.length ? h("div", { class: "chips" }, moods.map(([m, label]) => h("button", { class: "chip", disabled: dinner.loading, onclick: () => askDinner(m) }, label))) : null,
-    await familySection(),
-    await reminderCard());
+    h("button", { class: "quiet-btn", onclick: madeElseSheet }, "+ We made something else (dessert, baking…)"));
+  if (state.mealsOpen) mealsSheet();                   // a change made in the Meals & family sheet: show it fresh
   if (state.openCheckin && today) {                    // opened from the evening reminder
     state.openCheckin = false;
     if (today.made) checkinSheet(today.cook_id);
     else if (today.plan && today.plan.kind === "meal") didYouMakeIt(today);
   }
 }
+
+/* Our meals, the family and its rules, and this phone's reminder: things set up once, kept off the main screen. */
+async function mealsSheet() {
+  const sheet = $("#sheet");
+  state.mealsOpen = true;
+  const family = await familySection(), reminder = await reminderCard();
+  fill(sheet, h("div", { class: "row" }, h("h2", { class: "grow", style: "margin:0" }, "Meals & family"),
+      h("button", { onclick: () => { state.mealsOpen = false; sheet.close(); } }, "Done")),
+    family, reminder);
+  if (!sheet.open) { sheet.showModal(); sheet.addEventListener("close", () => { state.mealsOpen = false; }, { once: true }); }
+}
+
+/* After editing a meal from the Meals & family sheet, go back to that list (not all the way out). */
+function backToMeals() {
+  if (state.mealsOpen) mealsSheet(); else { $("#sheet").close(); renderDinner(); }
+}
+
+const bookIcon = () => svgIcon('<path d="M5 4.5h9.5a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h9.5"/>', "cam-icon small");
 
 /* The reminder's question, as a sheet: yes (check in) or not tonight (8 PM leaves it alone). */
 function didYouMakeIt(d) {
@@ -421,7 +444,7 @@ function didYouMakeIt(d) {
     h("button", { style: "width:100%;margin-top:10px", onclick: async () => {
       try { await api(`/plan/${d.day}/not-made`, { method: "POST" }); toast("OK, not tonight"); sheet.close(); renderDinner(); } catch (e) { toast(e.message); } } }, "Not tonight"),
     h("button", { class: "linkish", style: "display:block;margin:14px auto 0", onclick: () => sheet.close() }, "Ask me later"));
-  sheet.showModal();
+  if (!sheet.open) sheet.showModal();
 }
 
 /* A dinner the 8 PM step marked made by itself, from an earlier day: check it, or say it wasn't made. */
@@ -557,7 +580,7 @@ function weekCard(W, days) {
         p && d.made ? h("span", { class: "sub" }, p.kind === "takeout" ? "Ordered" : d.auto && !d.reviewed ? "Made · marked at 8 PM" : "Made") : null,
         p && d.skipped ? h("span", { class: "sub" }, "Not made") : null,
         p && !d.made && !d.skipped && p.kind !== "takeout" && (d.have.length || d.missing.length) ? h("span", { class: "sub" },
-          d.missing.length ? `${d.missing.length} thing${d.missing.length > 1 ? "s" : ""} on the list` : "All in the pantry") : null,
+          d.missing.length ? `${listWords(d.missing)} on the list` : "All in the pantry") : null,
         p && p.kind === "takeout" && p.why ? h("span", { class: "sub" }, p.why) : null,
         p && p.note ? h("span", { class: "sub" }, p.note) : null),
       h("span", { class: "chev", "aria-hidden": "true" }, "›"));
@@ -568,8 +591,13 @@ function weekCard(W, days) {
     state.planBusy ? h("p", { class: "muted" }, h("span", { class: "spinner" }), "Planning… this takes a few seconds.") : null,
     planned || state.planBusy ? null : h("button", { class: "primary big", style: "min-height:72px;padding:16px;margin:10px 0", onclick: () => go(null, "Here's the week. Tap a day to change it.") }, "Plan the week"),
     W.days.map(row),
-    W.warnings.map(w => h("p", { class: "sub warn", style: "margin:8px 0 0" }, w)),
-    planned ? h("p", { class: "muted", style: "font-size:.85rem;margin:10px 0 0" }, "Missing main ingredients go on the shopping list automatically. Tap a day to change or clear it.") : null);
+    W.warnings.map(w => h("p", { class: "sub warn", style: "margin:8px 0 0" }, w)));
+}
+
+/* "lettuce, sour cream" / "lettuce, sour cream and 2 more" (the list line names, without amounts) */
+function listWords(names) {
+  const plain = names.map(n => n.replace(/^[\d½¼¾\/.\s]+(?:(?:fl\.?\s*)?oz|lbs?|pounds?|cups?|cans?|jars?|box(?:es)?|bags?|packages?)?\.?\s+(?:of\s+)?/i, ""));
+  return plain.length > 3 ? `${plain.slice(0, 2).join(", ")} and ${plain.length - 2} more` : plain.join(", ");
 }
 
 async function daySheet(d, W, days, i, go) {
@@ -578,57 +606,60 @@ async function daySheet(d, W, days, i, go) {
   let meals = [];
   try { meals = (await api("/meals")).meals; } catch { /* the typed option still works */ }
   const p = d.plan;
-  const sel = h("select", { "aria-label": "Meal" },
-    h("option", { value: "" }, "Pick a meal…"),
-    Object.entries(MEAL_KINDS).filter(([k]) => k !== "dessert").map(([k, label]) => h("optgroup", { label },
-      meals.filter(m => m.kind === k).map(m => h("option", { value: m.id, selected: p && p.meal_id === m.id }, m.name)))),
-    h("option", { value: "custom", selected: p && !p.meal_id }, "Something else (type it)"));
-  const custom = h("input", { type: "text", placeholder: "e.g. Leftovers, Grandma's", value: p && !p.meal_id ? p.title : "" });
+  // One box: type to search our meals (or pick from the list); a name we don't have can be saved as a new meal.
+  const dinners = meals.filter(m => m.kind !== "dessert");
+  const byName = n => dinners.find(m => m.name.toLowerCase() === n.trim().toLowerCase());
+  const mealList = h("datalist", { id: "mealnames" }, dinners.map(m => h("option", { value: m.name })));
+  const meal = h("input", { type: "text", id: "daymeal", list: "mealnames", value: p ? p.title : "", placeholder: "Search our meals or type one",
+    "aria-label": "Meal", autocomplete: "off" });
   const keep = h("input", { type: "checkbox", id: "keepmeal" });
-  const keepIng = h("textarea", { rows: 4, placeholder: "One per line, e.g.\nspaghetti noodles\nground beef\npasta sauce", hidden: true, "aria-label": "Main ingredients" });
+  const keepIng = h("textarea", { rows: 4, placeholder: "One per line, e.g.\n1 box spaghetti\n1 lb ground beef\n1 jar pasta sauce", hidden: true, "aria-label": "Main ingredients" });
   keep.onchange = () => { keepIng.hidden = !keep.checked; if (keep.checked) keepIng.focus(); };
-  const customWrap = h("div", { hidden: !(p && !p.meal_id) }, h("label", {}, "What's for dinner"), custom,
-    h("label", { class: "rowx", for: "keepmeal", style: "margin-top:8px" }, keep, h("span", { class: "name" }, "Add to our meals", h("span", { class: "sub" }, "so you can pick it again, with its ingredients"))),
+  const isNew = h("div", { hidden: true },
+    h("label", { class: "rowx", for: "keepmeal", style: "margin-top:4px" }, keep, h("span", { class: "name" }, "Add to our meals", h("span", { class: "sub" }, "so you can pick it again, with its ingredients"))),
     keepIng);
-  sel.onchange = () => { customWrap.hidden = sel.value !== "custom"; if (!customWrap.hidden) custom.focus(); };
+  const known = h("div", { class: "sub wrap" });
+  const showKind = () => { const v = meal.value.trim(), m = byName(v);
+    isNew.hidden = !v || !!m; known.textContent = m ? `One of our meals${m.effort ? " · " + m.effort : ""}${m.likes != null ? " · ★ " + m.likes : ""}` : v ? "Not one of our meals yet" : ""; };
+  meal.addEventListener("input", showKind); showKind();
   const note = h("input", { type: "text", value: p?.note ?? "", placeholder: "e.g. Elizabeth working late" });
   const close = () => { sheet.close(); renderDinner(); };
-  fill(sheet, h("h2", { style: "margin-top:0" }, dayName(d.day, i)),
-    h("label", {}, "Meal"), sel, customWrap, h("label", {}, "Note (optional)"), note,
+  const action = (label, sub, onclick, cls = "") => h("button", { class: "action-row " + cls, onclick },
+    h("span", { class: "grow" }, label, sub ? h("span", { class: "sub wrap" }, sub) : null), h("span", { class: "chev", "aria-hidden": "true" }, "›"));
+  fill(sheet, h("h2", { style: "margin-top:0" }, dayName(d.day, i)), mealList,
+    h("label", {}, "Meal"), meal, known, isNew, h("label", {}, "Note (optional)"), note,
     p && d.ingredients.length ? h("div", { style: "margin-top:12px" },
       d.have.length ? h("div", { class: "sub wrap" }, "We have: " + d.have.join(", ")) : null,
       d.missing.length ? h("div", { class: "sub wrap" }, "On the list: " + d.missing.join(", ")) : null) : null,
     p ? h("div", { style: "margin-top:6px" }, swapLines(d)) : null,
     p?.why ? h("div", { class: "sub wrap" }, "Why: " + p.why) : null,
-    p && p.kind === "meal" && i === 0 ? (
-      h("div", { style: "margin-top:12px" },
-          h("button", { style: "width:100%", onclick: async () => {
-            try { const r = await api(`/plan/${d.day}/made`, { method: "POST", body: { by: savedWho() || null } }); checkinSheet(r.cook_id, { d: r.day, W, days, i, go }); } catch (e) { toast(e.message); } } }, "We made it: use up the ingredients"),
-          h("div", { class: "sub wrap", style: "margin-top:4px" }, d.skipped ? "Marked not made, so 8 PM leaves it alone." : "Done by itself at 8 PM if you don't tap this."))) : null,
     h("div", { class: "row", style: "margin-top:16px" },
       h("button", { class: "primary grow", onclick: async () => {
-        let body = sel.value === "custom" ? { title: custom.value, kind: "custom" } : sel.value ? { meal_id: Number(sel.value) } : null;
-        if (!body || (body.title !== undefined && !body.title.trim())) { toast("Pick a meal or type one"); return; }
+        const title = meal.value.trim(), m = byName(title);
+        if (!title) { toast("Pick a meal or type one"); meal.focus(); return; }
+        let body = m ? { meal_id: m.id } : { title, kind: "custom" };
         try {
-          if (sel.value === "custom" && keep.checked) {             // save it as one of our meals first, then plan that meal
-            const m = await api("/meals", { method: "POST", body: { name: custom.value, kind: "home", ingredients: keepIng.value.split(/\n|,/).map(x => x.trim()).filter(Boolean) } });
-            body = { meal_id: m.id };
+          if (!m && keep.checked) {                                 // save it as one of our meals first, then plan that meal
+            const nm = await api("/meals", { method: "POST", body: { name: title, kind: "home", ingredients: keepIng.value.split(/\n|,/).map(x => x.trim()).filter(Boolean) } });
+            body = { meal_id: nm.id };
           }
           body.note = note.value || null;
-          const same = p && (body.meal_id ? body.meal_id === p.meal_id : body.title.trim().toLowerCase() === p.title.toLowerCase());
-          if (p && !same && !confirm(`Replace ${p.title} with ${body.meal_id ? sel.options[sel.selectedIndex].text : body.title.trim()} for ${dayName(d.day, i)}?`)) return;
+          const same = p && title.toLowerCase() === p.title.toLowerCase();
+          if (p && !same && !confirm(`Replace ${p.title} with ${m ? m.name : title} for ${dayName(d.day, i)}?`)) return;
           await api(`/plan/${d.day}`, { method: "PUT", body }); close();
         } catch (e) { toast(e.message); } } }, "Save"),
       h("button", { onclick: () => sheet.close() }, "Cancel")),
-    h("div", { class: "row", style: "margin-top:10px" },
-      h("button", { class: "grow", onclick: () => easierSheet(d, i, W, days, go) }, "Make it easier"),
-      h("button", { class: "grow", onclick: () => {
+    h("div", { class: "actions" },
+      p && p.kind === "meal" && i === 0 ? action("We made it", d.skipped ? "Marked not made, so 8 PM leaves it alone" : "Takes the ingredients out. Done by itself at 8 PM otherwise.", async () => {
+        try { const r = await api(`/plan/${d.day}/made`, { method: "POST", body: { by: savedWho() || null } }); checkinSheet(r.cook_id, { d: r.day, W, days, i, go }); } catch (e) { toast(e.message); } }) : null,
+      action("Make it easier", "Easier meals we have everything for", () => easierSheet(d, i, W, days, go)),
+      action("Let Ollie Choose", p ? "Swap in a new idea for this day" : "Ollie picks from our meals", () => {
         if (p && !confirm(`Replace ${p.title} with a new idea for ${dayName(d.day, i)}?`)) return;
-        sheet.close(); go([d.day], "New idea for " + dayName(d.day, i)); } }, "Let Ollie Choose"),
-      p ? h("button", { class: "danger grow", onclick: async () => {
+        sheet.close(); go([d.day], "New idea for " + dayName(d.day, i)); }),
+      p ? action("No plan this day", null, async () => {
         if (!confirm(`Take ${p.title} off ${dayName(d.day, i)}?`)) return;
-        try { await api(`/plan/${d.day}`, { method: "DELETE" }); toast("Cleared"); close(); } catch (e) { toast(e.message); } } }, "No plan this day") : null));
-  sheet.showModal();
+        try { await api(`/plan/${d.day}`, { method: "DELETE" }); toast("Cleared"); close(); } catch (e) { toast(e.message); } }, "danger") : null));
+  if (!sheet.open) sheet.showModal();
 }
 
 /* "I don't feel like making that": easier meals we have everything for, best liked first, else somewhere to order from. */
@@ -670,12 +701,12 @@ function mealSheet(m) {
         if (m.kind !== "takeout") body.effort = effort.value;
         if (likes.value !== "") body.likes = Number(likes.value);
         if (m.kind !== "takeout") body.ingredients = ing.value.split(/\n|,/).map(x => x.trim()).filter(Boolean);
-        try { await api(`/meals/${m.id}`, { method: "PATCH", body }); sheet.close(); renderDinner(); } catch (e) { toast(e.message); } } }, "Save"),
-      h("button", { onclick: () => sheet.close() }, "Cancel")),
+        try { await api(`/meals/${m.id}`, { method: "PATCH", body }); backToMeals(); } catch (e) { toast(e.message); } } }, "Save"),
+      h("button", { onclick: backToMeals }, "Cancel")),
     h("button", { class: "danger", style: "width:100%;margin-top:10px", onclick: async () => {
       if (!confirm(`Remove ${m.name} from our meals?`)) return;
-      try { await api(`/meals/${m.id}`, { method: "DELETE" }); sheet.close(); renderDinner(); } catch (e) { toast(e.message); } } }, "Remove this meal"));
-  sheet.showModal();
+      try { await api(`/meals/${m.id}`, { method: "DELETE" }); backToMeals(); } catch (e) { toast(e.message); } } }, "Remove this meal"));
+  if (!sheet.open) sheet.showModal();
 }
 
 async function familySection() {
@@ -728,7 +759,7 @@ async function familySection() {
             k === "takeout" ? null : (m.ingredients.length ? m.ingredients.join(", ") : "No ingredients yet")].filter(Boolean).join(" · "))),
           h("span", { class: "chev", "aria-hidden": "true" }, "›")))]),
       h("h2", {}, "Add a new meal"),
-      recipePhotoButton("mealphoto", () => { $("#sheet").close(); renderDinner(); }),
+      recipePhotoButton("mealphoto", backToMeals),
       h("div", { class: "row" }, mealName, mealKind), mealIng,
       h("button", { class: "primary", style: "width:100%;margin-top:8px", onclick: async () => {
         if (!mealName.value.trim()) return;
@@ -763,7 +794,7 @@ async function pickWho() {
       h("p", { class: "muted" }, "Your name shows next to what you add. This phone will remember it."),
       h("div", { class: "chips" }, people.map(n => h("button", { class: "chip", "aria-pressed": String(n === savedWho()), onclick: () => choose(n) }, n))),
       h("div", { class: "row", style: "margin-top:8px" }, h("div", { class: "grow" }, other), h("button", { onclick: () => choose(other.value) }, "OK")));
-    sheet.showModal();
+    if (!sheet.open) sheet.showModal();
   });
 }
 
@@ -782,43 +813,6 @@ function when(ts) {
   if (days < 1 && d.getDate() === new Date().getDate()) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
   return days < 6 ? d.toLocaleDateString([], { weekday: "short" }) : d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
-
-/* ---------------------------------------------------------------- board */
-async function renderBoard() {
-  const view = $("#view");
-  let b;
-  try { b = await api("/board"); } catch (e) { fill(view, h("p", {}, e.message)); return; }
-  setBoardBadge(b.open.length);
-  const input = h("input", { type: "text", placeholder: "What do we need?", "aria-label": "What do we need", enterkeyhint: "done",
-    onkeydown: ev => { if (ev.key === "Enter") add(); } });
-  const add = async () => {
-    const text = input.value.trim(); if (!text) return;
-    try { await api("/board", { method: "POST", body: { text, author: await ensureWho() } }); renderBoard(); setTimeout(() => $("#view input[type=text]")?.focus(), 50); }
-    catch (e) { toast(e.message); }
-  };
-  const tick = (i, done) => async () => {
-    try { await api(`/board/${i.id}`, { method: "PATCH", body: { done } }); renderBoard(); if (done) toast(`Got it: ${i.text}`); }
-    catch (e) { toast(e.message); }
-  };
-  const line = (i, done) => h("label", { class: "rowx" + (done ? " done" : "") },
-    h("input", { type: "checkbox", checked: done, "aria-label": (done ? "Still need " : "Got ") + i.text, onchange: tick(i, !done) }),
-    h("span", { class: "name" }, i.text, h("span", { class: "sub" }, [i.author, when(done ? i.done_at : i.created_at)].filter(Boolean).join(" · "))),
-    done ? null : h("button", { class: "danger", "aria-label": "Remove " + i.text, onclick: async ev => { ev.preventDefault();
-      try { await api(`/board/${i.id}`, { method: "DELETE" }); renderBoard(); } catch (e) { toast(e.message); } } }, "✕"));
-  fill(view, h("h1", {}, "What we need"),
-    h("p", { class: "muted", style: "margin-bottom:0" }, "Anyone can add to this list. Tick things off when you get them."),
-    whoChip(renderBoard),
-    h("div", { class: "row" }, h("div", { class: "grow" }, input), h("button", { class: "primary", onclick: add }, "Add")),
-    h("div", { class: "card" }, b.open.length ? b.open.map(i => line(i, false)) : h("p", { class: "muted", style: "margin:0" }, "Nothing needed right now.")),
-    b.done.length ? h("details", { class: "card" }, h("summary", {}, `Got it (${b.done.length})`), b.done.map(i => line(i, true)),
-      h("button", { style: "width:100%;margin-top:10px", onclick: async () => {
-        if (!confirm("Clear the ticked-off list?")) return;
-        try { await api("/board/done", { method: "DELETE" }); renderBoard(); } catch (e) { toast(e.message); } } }, "Clear this list")) : null);
-  state.polling = setTimeout(() => { if (state.tab === "board" && document.activeElement !== $("#view input[type=text]")) renderBoard(); }, 20000);
-}
-
-function setBoardBadge(n) { const el = $("#board-badge"); if (!el) return; el.textContent = n; el.hidden = n === 0; }
-async function refreshBoardBadge() { try { setBoardBadge((await api("/board")).open.length); } catch { /* offline */ } }
 
 /* ----------------------------------------------------------------- chat */
 const assistant = { name: "Ollie" };                  // the AI's name (server setting MEALS_ASSISTANT_NAME)
@@ -860,7 +854,6 @@ async function runAction(m, n) {
   const done = chat.done.get(m.id) || new Set(); done.add(n); chat.done.set(m.id, done);
   toast("Done");
   if (done.size === m.actions.length) await resolveActions(m); else renderChat();
-  refreshBoardBadge();
 }
 
 async function resolveActions(m) {
@@ -911,13 +904,21 @@ async function renderChat(reload = true) {
     onkeydown: ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); go(); } } });
   box.value = chat.draft || ""; chat.draft = "";
   const go = () => { const t = box.value; box.value = ""; sendChat(t); };
+  // Before today folds under "Earlier" (anything still waiting on a button stays out), so today's talk is what you see.
+  const today = new Date().toDateString();
+  const old = m => m.id > 0 && new Date(m.created_at).toDateString() !== today && !(m.actions && m.actions.length);
+  const earlier = chat.messages.filter(old), recent = chat.messages.filter(m => !old(m));
+  const ideas = ["What can we make tonight?", "What's running low?", "Plan the rest of the week"];
   fill(view, h("div", { class: "row" }, h("h1", { class: "grow" }, "Ask " + assistant.name),
       chat.messages.length ? h("button", { onclick: async () => {
         if (!confirm("Clear the whole chat?")) return;
         try { await api("/chat", { method: "DELETE" }); chat.messages = []; renderChat(); } catch (e) { toast(e.message); } } }, "Clear") : null),
     whoChip(() => renderChat(false)),
-    chat.messages.length ? h("p", { class: "muted", style: "font-size:.85rem;margin:0" }, "Tap a message to delete it.") : h("p", { class: "muted" }, "Try: \"What can I make with chicken?\" or \"We're out of milk and bread.\" Tap the keyboard's mic to talk instead of typing."),
-    h("div", { class: "chatlog" }, chat.messages.map(bubble),
+    earlier.length ? h("details", { class: "earlier" }, h("summary", {}, `Earlier (${earlier.length})`), h("div", { class: "chatlog" }, earlier.map(bubble))) : null,
+    recent.length ? h("p", { class: "muted", style: "font-size:.85rem;margin:0" }, "Tap a message to delete it.")
+      : h("div", {}, h("p", { class: "muted", style: "margin-bottom:4px" }, "Ask about food, the pantry or the list. Tap the keyboard's mic to talk instead."),
+          h("div", { class: "chips" }, ideas.map(t => h("button", { class: "chip small", onclick: () => sendChat(t) }, t)))),
+    h("div", { class: "chatlog" }, recent.map(bubble),
       chat.waiting ? h("div", { class: "msg ai" }, h("span", { class: "spinner" }), "Thinking…") : null,
       chat.error ? h("p", { class: "muted" }, chat.error) : null),
     h("div", { class: "composer" }, box, h("button", { class: "primary", disabled: chat.waiting, onclick: go }, "Send")));
@@ -979,13 +980,19 @@ async function renderList() {
     try { await api("/list", { method: "POST", body: { name, store: where === "all" ? null : where } }); await renderList(); $("#view input[type=text]")?.focus(); }
     catch (e) { toast(e.message); }
   };
-  const tick = (i, on) => async () => { try { await api(`/list/${i.id}`, { method: "PATCH", body: { got: on } }); renderList(); refreshBoardBadge(); } catch (e) { toast(e.message); } };
+  const tick = (i, on) => async () => { try { await api(`/list/${i.id}`, { method: "PATCH", body: { got: on } }); renderList(); } catch (e) { toast(e.message); } };
   const line = (i, inCart) => h("div", { class: "rowx" + (inCart ? " done" : "") },
     h("input", { type: "checkbox", checked: inCart, "aria-label": (inCart ? "Put back " : "Got ") + i.name, onchange: tick(i, !inCart) }),
     h("span", { class: "name", style: "cursor:pointer", onclick: () => editListItem(i, L) }, i.name,
       h("span", { class: "sub" }, [i.qty_text, i.store ? STORE_NAMES[i.store] : NONFOOD.has(i.section) ? "Target or Walmart" : null, i.source === "board" ? "from the board" : i.source === "dinner" ? "for dinner" : i.source === "weekly" ? "weekly" : null].filter(Boolean).join(" · ")),
       inCart ? null : dealTag(D, i, where)));
-  const groups = Object.keys(L.sections).map(k => [k, open.filter(i => i.section === k)]).filter(([, g]) => g.length);
+  // Weekly regulars (the sodas) fold into one row; their sale tags show inside it.
+  const weekly = open.filter(i => i.source === "weekly");
+  const onSale = weekly.filter(i => dealTag(D, i, where)).length;
+  const weeklyCard = weekly.length ? h("details", { class: "card", open: store.get("weeklyOpen", false), ontoggle: ev => store.set("weeklyOpen", ev.target.open) },
+    h("summary", {}, `Weekly regulars (${weekly.length})`, onSale ? h("span", { class: "deal", style: "display:inline;margin-left:8px" }, `${onSale} on sale`) : null),
+    weekly.map(i => line(i, false))) : null;
+  const groups = Object.keys(L.sections).map(k => [k, open.filter(i => i.section === k && i.source !== "weekly")]).filter(([, g]) => g.length);
   fill(view, h("h1", {}, "Shopping list"),
     h("div", { class: "chips scroll" }, ["all", ...L.stores].map(s => h("button", { class: "chip", "aria-pressed": String(where === s),
       onclick: () => { state.listStore = s; renderList(); } }, s === "all" ? "All" : STORE_NAMES[s]))),
@@ -995,7 +1002,8 @@ async function renderList() {
         onchange: ev => { const files = [...ev.target.files]; ev.target.value = ""; if (files.length) photoToList(files, where === "all" ? null : where); } }),
       h("button", { class: "primary", onclick: add }, "Add")),
     dealsCard(D, L, where),
-    groups.length ? groups.map(([k, g]) => h("div", { class: "card" }, h("div", { class: "loc-title" }, L.sections[k]), g.map(i => line(i, false))))
+    weeklyCard,
+    groups.length || weekly.length ? groups.map(([k, g]) => h("div", { class: "card" }, h("div", { class: "loc-title" }, L.sections[k]), g.map(i => line(i, false))))
       : h("p", { class: "muted" }, got.length ? "Everything's in the cart." : "Nothing on the list. Things added to the Board show up here too."),
     got.length ? h("div", { class: "card" }, h("div", { class: "loc-title" }, `In the cart (${got.length})`), got.map(i => line(i, true)),
       h("button", { class: "primary", style: "width:100%;margin-top:12px", onclick: () => finishTrip(got, L) }, "Done shopping")) : null,
@@ -1066,7 +1074,7 @@ async function photoToList(files, store) {
         h("button", { class: "primary grow", disabled: busy || n === 0, onclick: async () => {
           try {
             for (const f of found.filter(f => f.on && f.name.trim())) await api("/list", { method: "POST", body: { name: f.name.trim(), store } });
-            toast(`Added ${n} to the list`); sheet.close(); if (state.tab === "list") renderList(); refreshBoardBadge();
+            toast(`Added ${n} to the list`); sheet.close(); if (state.tab === "list") renderList();
           } catch (e) { toast(e.message); } } }, n ? `Add ${n} to the list` : "Add to the list"),
         h("button", { onclick: () => sheet.close() }, "Cancel")));
   };
@@ -1168,7 +1176,7 @@ function editListItem(i, L) {
       h("button", { onclick: () => sheet.close() }, "Cancel")),
     h("button", { class: "danger", style: "width:100%;margin-top:10px", onclick: async () => {
       try { await api(`/list/${i.id}`, { method: "DELETE" }); sheet.close(); renderList(); } catch (e) { toast(e.message); } } }, "Take off the list"));
-  sheet.showModal();
+  if (!sheet.open) sheet.showModal();
 }
 
 function finishTrip(all, L) {
@@ -1190,7 +1198,7 @@ function finishTrip(all, L) {
           toast(r.added_to_pantry ? `Nice! ${r.added_to_pantry} added to the pantry` : "Nice! Trip done"); sheet.close(); renderList(); }
         catch (e) { toast(e.message); } } }, "Save"),
       h("button", { onclick: () => sheet.close() }, "Not yet")));
-  sheet.showModal();
+  if (!sheet.open) sheet.showModal();
 }
 
 /* -------------------------------------------------------------- capture */
@@ -1206,6 +1214,8 @@ async function renderCapture() {
   try { reading = (await api("/batches?status=processing")).batches.some(b => b.kind === kind && b.location === location); } catch { /* offline */ }
   const count = onServer + queued.filter(e => e.kind + ":" + e.location === key).length;
   const full = count >= maxPhotos, blocked = full || reading;
+  let ready = 0;
+  try { ready = (await api("/batches?status=review")).batches.length; } catch { /* offline */ }
   const view = $("#view");
   const input = h("input", { type: "file", accept: "image/*", capture: "environment", multiple: true, id: "cam", disabled: blocked,
     onchange: async ev => {
@@ -1225,23 +1235,61 @@ async function renderCapture() {
     h("span", { class: "n" }, `${count} of ${maxPhotos}`), " photos in this batch",
     full ? h("div", { class: "why" }, "Batch is full. Tap “Done: find the items” to read these, then keep shooting.")
       : reading ? h("div", { class: "why" }, [h("span", { class: "spinner" }), "Still reading your last photos. You can keep shooting once that's done."]) : null);
-  fill(view, 
+  const pick = m => () => { state.mode = m; store.set("mode", m); renderCapture(); };
+  const shelf = state.mode === "shelf";
+  fill(view,
     h("h1", {}, "Add to the pantry"),
-    h("p", { class: "muted" }, state.mode === "receipt" ? "Take a photo of the whole receipt." : "Pick where you are, then photograph the shelf."),
-    h("div", { class: "chips" },
-      ["shelf", "receipt"].map(m => h("button", { class: "chip", "aria-pressed": String(state.mode === m),
-        onclick: () => { state.mode = m; store.set("mode", m); renderCapture(); } }, m === "shelf" ? "Shelf photos" : "Receipt"))),
-    state.mode === "shelf" ? h("div", { class: "chips" },
-      LOCATIONS.map(l => h("button", { class: "chip", "aria-pressed": String(state.location === l),
-        onclick: () => { state.location = l; store.set("location", l); renderCapture(); } }, l[0].toUpperCase() + l.slice(1)))) : null,
-    counter,
-    h("label", { class: "btn primary big" + (blocked ? " off" : ""), for: "cam", "aria-disabled": String(blocked) }, blocked ? (full ? "Batch full" : "Reading photos…") : state.mode === "receipt" ? "Take receipt photo" : "Take photo"),
-    input,
-    h("p", { class: "muted", id: "capstatus" }, waiting ? [h("span", { class: "spinner" }), `${waiting} photo${waiting > 1 ? "s" : ""} uploading…`]
-      : sessions ? "All photos uploaded." : (state.taken ? "Ready for the next shelf." : "")),
-    h("button", { class: "primary", style: "width:100%", disabled: waiting > 0 || sessions === 0, onclick: finishCapture }, "Done: find the items"),
-    h("p", { class: "muted" }, "Photos send in the background, so keep shooting. Nothing is saved to the pantry until you check it on the Review tab."));
+    readyBanner(ready),
+    h("section", { class: "step" },
+      h("div", { class: "step-label" }, h("span", { class: "step-n" }, "1"), "What are you adding?"),
+      h("div", { class: "tiles", role: "group", "aria-label": "What are you adding" },
+        tile(shelf, pick("shelf"), shelfIcon(), "Shelf photos", "Fridge, freezer or pantry"),
+        tile(!shelf, pick("receipt"), receiptIcon(), "Receipt", "From a shopping trip"))),
+    shelf ? h("section", { class: "step" },
+      h("div", { class: "step-label" }, h("span", { class: "step-n" }, "2"), "Where are you?"),
+      seg(CAPTURE_PLACES.map(l => [l, cap(l)]), state.location, l => { state.location = l; store.set("location", l); renderCapture(); }, "Where")) : null,
+    h("section", { class: "step" },
+      h("div", { class: "step-label" }, h("span", { class: "step-n" }, shelf ? "3" : "2"), shelf ? `Photograph the ${state.location}` : "Photograph the receipt"),
+      counter,
+      h("label", { class: "btn primary big" + (blocked ? " off" : ""), for: "cam", "aria-disabled": String(blocked) },
+        camIcon(), " ", blocked ? (full ? "Batch full" : "Reading photos…") : shelf ? "Take a photo" : "Take receipt photo"),
+      input,
+      h("p", { class: "muted", id: "capstatus" }, waiting ? [h("span", { class: "spinner" }), `${waiting} photo${waiting > 1 ? "s" : ""} uploading…`]
+        : sessions ? "All photos uploaded." : (state.taken ? "Ready for the next shelf." : shelf ? "Take as many as you need. Photos send in the background." : "Get the whole receipt in, even if it takes two photos.")),
+      h("button", { class: "primary", style: "width:100%", disabled: waiting > 0 || sessions === 0, onclick: finishCapture }, "Done: find the items")),
+    h("p", { class: "muted", style: "font-size:.9rem" }, "Nothing goes into the pantry until you check what was found."));
   if (waiting) scheduleRetry();
+}
+
+const cap = s => s[0].toUpperCase() + s.slice(1);
+
+/* A row of joined buttons for one choice among a few (where, which place). options: [[value, label], ...] */
+function seg(options, current, onPick, label) {
+  return h("div", { class: "seg", role: "group", "aria-label": label },
+    options.map(([v, t]) => h("button", { type: "button", "aria-pressed": String(v === current), onclick: () => onPick(v) }, t)));
+}
+
+/* A big choice card with an icon, a name and a line saying what it's for. */
+function tile(on, onclick, icon, title, sub) {
+  return h("button", { type: "button", class: "tile", "aria-pressed": String(on), onclick },
+    icon, h("span", { class: "tile-title" }, title), h("span", { class: "tile-sub" }, sub));
+}
+
+function svgIcon(paths, cls = "tile-icon") {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("class", cls); svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = paths;
+  return svg;
+}
+const shelfIcon = () => svgIcon('<path d="M4.5 3.5h15v17h-15z"/><path d="M4.5 9.5h15M4.5 15h15"/><path d="M8 7.5v-2M11 7.5v-2M14.5 13v-2M8 18.5v-1.5"/>');
+const receiptIcon = () => svgIcon('<path d="M6 3h12v18l-2-1.5-2 1.5-2-1.5-2 1.5-2-1.5L6 21z"/><path d="M9 8h6M9 11.5h6M9 15h3"/>');
+
+/* Photos read and waiting to be checked: shown on Add and Pantry (Review isn't a tab any more). */
+function readyBanner(n) {
+  if (!n) return null;
+  return h("button", { class: "ready-banner", onclick: () => setTab("review") },
+    h("span", { class: "grow" }, h("b", {}, `${n} batch${n > 1 ? "es" : ""} of photos ready`), h("span", { class: "sub wrap" }, "Check what was found, then save it to the pantry")),
+    h("span", { class: "chev", "aria-hidden": "true" }, "›"));
 }
 
 async function finishCapture() {
@@ -1263,9 +1311,10 @@ async function renderReview() {
   updateBadge(batches);
   const cards = [];
   for (const b of batches) cards.push(await batchCard(b));
-  fill(view, h("h1", {}, "Check what we found"),
+  fill(view, h("button", { class: "back-link", onclick: () => setTab("capture") }, "‹ Add to the pantry"),
+    h("h1", {}, "Check what we found"),
     h("datalist", { id: "unitwords" }, PACKAGE_WORDS.map(u => h("option", { value: u }))),
-    cards.length ? cards : h("p", { class: "muted" }, "Nothing waiting. Take some photos on the Capture tab."));
+    cards.length ? cards : h("p", { class: "muted" }, "Nothing waiting. Take some photos on the Add tab."));
   if (batches.some(b => b.status === "processing")) state.polling = setTimeout(() => { if (state.tab === "review") renderReview(); }, 2000);
 }
 
@@ -1346,11 +1395,12 @@ async function addRow(b, detail, redraw) {
 /* --------------------------------------------------------------- pantry */
 async function renderPantry() {
   const view = $("#view");
-  const loc = state.pantryFilter;
-  const fetchItems = q => api(`/items?${new URLSearchParams({ ...(loc !== "all" ? { location: loc } : {}), ...(q ? { q } : {}) })}`).then(r => r.items);
-  let items, need = 0;
-  try { [items, need] = await Promise.all([fetchItems(state.pantryQuery), api("/needs").then(r => r.count).catch(() => 0)]); }
-  catch (e) { fill(view, h("p", {}, e.message)); return; }
+  const fetchItems = q => api(`/items?${new URLSearchParams(q ? { q } : {})}`).then(r => r.items);
+  let items, need = 0, ready = 0;
+  try {
+    [items, need, ready] = await Promise.all([fetchItems(state.pantryQuery), api("/needs").then(r => r.count).catch(() => 0),
+      api("/batches?status=review").then(r => r.batches.length).catch(() => 0)]);
+  } catch (e) { fill(view, h("p", {}, e.message)); return; }
   const sel = state.selecting;
   const results = h("div", {});
   // Typing only redraws the results below the box, so the box keeps focus and the keyboard stays up.
@@ -1366,20 +1416,29 @@ async function renderPantry() {
   const clear = h("button", { class: "search-clear", "aria-label": "Clear the search", hidden: !state.pantryQuery,
     onclick: () => { search.value = ""; search.focus(); refresh(); } }, "✕");
   const toggle = (ids, on) => { ids.forEach(id => on ? state.selected.add(id) : state.selected.delete(id)); renderPantry(); };
-  const draw = found => {
+  const draw = everywhere => {
     const q = state.pantryQuery;
+    // Fridge / Freezer / Pantry with how many are in each (Counter only if something is there)
+    const count = l => everywhere.filter(i => i.location === l).length;
+    const places = ["fridge", "freezer", "pantry", ...(count("counter") ? ["counter"] : [])];
+    if (state.pantryFilter !== "all" && !places.includes(state.pantryFilter)) state.pantryFilter = "all";
+    const loc = state.pantryFilter;
+    const found = loc === "all" ? everywhere : everywhere.filter(i => i.location === loc);
+    const places_seg = seg([["all", "All"], ...places.map(l => [l, cap(l)])].map(([v, t]) =>
+      [v, [t, h("span", { class: "seg-count" }, String(v === "all" ? everywhere.length : count(v)))]]),
+      loc, l => { state.pantryFilter = l; draw(everywhere); }, "Where");
     const groups = LOCATIONS.map(l => [l, found.filter(i => i.location === l)]).filter(([, g]) => g.length);
     const allOn = found.length > 0 && found.every(i => state.selected.has(i.id));
-    fill(results,
+    fill(results, places_seg,
       found.length || sel ? h("div", { class: "list-tools" },
-        h("span", { class: "muted" }, sel ? `${state.selected.size} selected` : `${found.length} item${found.length === 1 ? "" : "s"}`),
+        h("span", { class: "muted" }, sel ? `${state.selected.size} selected` : q ? `${found.length} found` : ""),
         sel ? h("button", { class: "tool-link", onclick: () => toggle(found.map(i => i.id), !allOn) }, allOn ? "Select none" : "Select all") : null,
         h("button", { class: "tool-link", "aria-pressed": String(sel), onclick: () => { state.selecting = !sel; state.selected = new Set(); renderPantry(); } },
           sel ? "Done" : [checkIcon(), "Select"])) : null,
       groups.length ? groups.map(([l, g]) => h("div", { class: "card" },
-        h("div", { class: "row" }, sel ? h("input", { type: "checkbox", "aria-label": "Select all in " + l, checked: g.every(i => state.selected.has(i.id)),
-            onchange: ev => toggle(g.map(i => i.id), ev.target.checked) }) : null, h("div", { class: "loc-title" }, l)),
-        g.map(i => h("div", { class: "item", style: "cursor:pointer", onclick: () => { if (sel) toggle([i.id], !state.selected.has(i.id)); else editItem(i, items); } },
+        loc === "all" || sel ? h("div", { class: "row" }, sel ? h("input", { type: "checkbox", "aria-label": "Select all in " + l, checked: g.every(i => state.selected.has(i.id)),
+            onchange: ev => toggle(g.map(i => i.id), ev.target.checked) }) : null, h("div", { class: "loc-title" }, l)) : null,
+        g.map(i => h("div", { class: "item one", style: "cursor:pointer", onclick: () => { if (sel) toggle([i.id], !state.selected.has(i.id)); else editItem(i, items); } },
           sel ? h("input", { type: "checkbox", checked: state.selected.has(i.id), "aria-label": "Select " + i.name,
             onclick: ev => ev.stopPropagation(), onchange: ev => toggle([i.id], ev.target.checked) }) : null,
           nameCell(i),
@@ -1387,14 +1446,13 @@ async function renderPantry() {
       sel ? selectionBar() : h("button", { class: "primary", style: "width:100%", onclick: () => editItem(null, items) }, "+ Add an item"));
   };
   draw(items);
-  fill(view, h("div", { class: "row" }, h("h1", { class: "grow" }, "What we have"),
+  fill(view, h("div", { class: "row" }, h("h1", { class: "grow" }, "Pantry"),
       h("button", { class: "icon-btn", "aria-label": "Trash: restore removed items", title: "Trash", onclick: trashSheet }, trashIcon())),
+    readyBanner(ready),
     need ? h("button", { class: "need-banner", onclick: needsSheet },
       h("span", { class: "grow" }, h("b", {}, `Needs info · ${need}`), h("span", { class: "sub wrap" }, "A few answers so dinners update the pantry by themselves")),
       h("span", { class: "chev", "aria-hidden": "true" }, "›")) : null,
     h("div", { class: "search-wrap" }, search, clear),
-    h("div", { class: "chips" }, ["all", ...LOCATIONS].map(l => h("button", { class: "chip", "aria-pressed": String(loc === l),
-      onclick: () => { state.pantryFilter = l; renderPantry(); } }, l === "all" ? "All" : l[0].toUpperCase() + l.slice(1)))),
     results);
 }
 
@@ -1513,34 +1571,64 @@ function editItem(item, all = []) {
     unit: h("input", { type: "text", value: item?.qty_unit ?? "", list: "unitwords", placeholder: "box, can, jar, lb…", "aria-label": "Unit" }),
     size: h("input", { type: "number", step: "any", min: "0", inputmode: "decimal", value: item?.pkg_size ?? "", placeholder: "16", "aria-label": "Size of one" }),
     sizeUnit: h("select", { "aria-label": "Size unit" }, SIZE_UNITS.map(u => h("option", { value: u, selected: (item?.pkg_unit || "oz") === u }, u))),
-    loc: h("select", {}, LOCATIONS.map(l => h("option", { value: l, selected: l === (item?.location ?? state.location) }, l))),
     useBy: h("input", { type: "date", value: item?.use_by ?? "" }),
   };
-  const body = () => ({ name: f.name.value, location: f.loc.value, qty_num: f.qty.value === "" ? null : Number(f.qty.value),
+  let where = item?.location ?? (CAPTURE_PLACES.includes(state.pantryFilter) ? state.pantryFilter : "pantry");
+  const whereSeg = h("div", {});
+  const drawWhere = () => fill(whereSeg, seg(LOCATIONS.filter(l => l !== "counter" || where === "counter").map(l => [l, cap(l)]), where,
+    l => { where = l; drawWhere(); }, "Where"));
+  drawWhere();
+  // "How much is left" is the usual change: − / + walk 2 → 1 → ½ → ¼ → 0 (and back up), or type a number.
+  const left = h("span", { class: "sub wrap step-left" });
+  const showLeft = () => {
+    const q = Number(f.qty.value), s = Number(f.size.value);
+    left.textContent = f.qty.value !== "" && s && q % 1 ? `about ${Math.round(q * s * 10) / 10} ${f.sizeUnit.value} left` : "";
+  };
+  const step = dir => {
+    const v = Number(f.qty.value) || 0;
+    const next = dir < 0 ? (v > 1 ? Math.ceil(v) - 1 : v > 0.5 ? 0.5 : v > 0.25 ? 0.25 : 0) : (v < 0.25 ? 0.25 : v < 0.5 ? 0.5 : v < 1 ? 1 : Math.floor(v) + 1);
+    f.qty.value = String(next); showLeft();
+  };
+  f.qty.addEventListener("input", showLeft); f.size.addEventListener("input", showLeft);
+  showLeft();
+  const stepper = h("div", { class: "stepper" },
+    h("button", { type: "button", "aria-label": "Less", onclick: () => step(-1) }, "−"),
+    h("div", { class: "stepper-mid" }, f.qty, h("span", { class: "muted" }, f.unit.value || "")),
+    h("button", { type: "button", "aria-label": "More", onclick: () => step(1) }, "+"));
+  const details = h("div", { class: "details", hidden: !!item },
+    h("label", {}, "What it is"), f.name,
+    h("label", {}, "Counted in"), f.unit,
+    h("label", {}, "One holds (from the label, optional)"), h("div", { class: "row" }, h("div", { style: "width:96px;flex:none" }, f.size), h("div", { class: "grow" }, f.sizeUnit)),
+    h("label", {}, "Use by (optional)"), f.useBy);
+  f.unit.addEventListener("input", () => { stepper.querySelector(".stepper-mid .muted").textContent = f.unit.value; });
+  const body = () => ({ name: f.name.value, location: where, qty_num: f.qty.value === "" ? null : Number(f.qty.value),
                         qty_unit: f.unit.value || null, pkg_size: f.size.value === "" ? null : Number(f.size.value),
                         pkg_unit: f.size.value === "" ? null : f.sizeUnit.value, use_by: f.useBy.value || null });
-  fill(sheet, h("h2", { style: "margin-top:0" }, item ? "Edit item" : "Add an item"), names, units,
-    h("label", {}, "What it is"), f.name,
-    h("label", {}, "How many"), h("div", { class: "row" }, h("div", { style: "width:96px;flex:none" }, f.qty), h("div", { class: "grow" }, f.unit)),
-    h("label", {}, "One holds (from the label, optional)"), h("div", { class: "row" }, h("div", { style: "width:96px;flex:none" }, f.size), h("div", { class: "grow" }, f.sizeUnit)),
-    h("label", {}, "Where"), f.loc, h("label", {}, "Use by (optional)"), f.useBy,
-    item ? null : h("p", { class: "sub wrap" }, "Already have it in that spot? This adds to it."),
+  const gone = async (used) => {
+    if (!confirm(used ? `Mark ${item.name} as used up? You can restore it from the trash.` : `Remove ${item.name}? It goes to the trash, so you can restore it.`)) return;
+    try { await api(`/items/${item.id}${used ? "?used=true" : ""}`, { method: "DELETE" }); toast("Moved to the trash"); sheet.close(); renderPantry(); } catch (e) { toast(e.message); }
+  };
+  fill(sheet, names, units,
+    item ? [h("h2", { style: "margin:0" }, item.name), h("div", { class: "sub wrap" }, [item.amount_text, item.qty_note].filter(Boolean).join(" · "))]
+      : h("h2", { style: "margin-top:0" }, "Add an item"),
+    item ? null : details,
+    h("label", {}, item ? "How much is left" : "How many"), stepper, left,
+    h("label", {}, "Where"), whereSeg,
+    item ? details : h("p", { class: "sub wrap" }, "Already have it in that spot? This adds to it."),
     h("div", { class: "row", style: "margin-top:16px" },
       h("button", { class: "primary grow", onclick: async () => {
+        if (!f.name.value.trim()) { details.hidden = false; f.name.focus(); toast("Say what it is"); return; }
         try {
           const r = await api(item ? `/items/${item.id}` : "/items", { method: item ? "PATCH" : "POST", body: body() });
           if (r.merged) toast(`Added to ${r.name}: now ${r.amount_text || "more"}`, 4000);
           sheet.close(); renderPantry();
         } catch (e) { toast(e.message); } } }, "Save"),
       h("button", { onclick: () => sheet.close() }, "Cancel")),
-    item ? h("div", { class: "row", style: "margin-top:10px" },
-      h("button", { class: "grow", onclick: async () => {
-        if (!confirm(`Mark ${item.name} as used up? You can restore it from the trash.`)) return;
-        await api(`/items/${item.id}?used=true`, { method: "DELETE" }).catch(e => toast(e.message)); toast("Moved to the trash"); sheet.close(); renderPantry(); } }, "Used it up"),
-      h("button", { class: "danger grow", onclick: async () => {
-        if (!confirm(`Remove ${item.name}? It goes to the trash, so you can restore it.`)) return;
-        await api(`/items/${item.id}`, { method: "DELETE" }).catch(e => toast(e.message)); toast("Moved to the trash"); sheet.close(); renderPantry(); } }, "Remove")) : null);
-  sheet.showModal();
+    item ? h("div", { class: "quiet-links" },
+      h("button", { class: "linkish", onclick: () => gone(true) }, "Used it up"),
+      h("button", { class: "linkish danger-link", onclick: () => gone(false) }, "Remove"),
+      h("button", { class: "linkish", onclick: ev => { details.hidden = !details.hidden; ev.target.textContent = details.hidden ? "Edit name, size, use-by" : "Hide details"; } }, "Edit name, size, use-by")) : null);
+  if (!sheet.open) sheet.showModal();
 }
 
 /* -------------------------------------------------------------- sign in */
@@ -1567,7 +1655,6 @@ async function start() {
   setTab(state.tab);
   flushQueue();
   refreshBadge();
-  refreshBoardBadge();
 }
 
 async function refreshBadge() { try { updateBadge((await api("/batches?status=review")).batches); } catch { /* offline */ } }
