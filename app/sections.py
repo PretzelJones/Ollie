@@ -17,6 +17,8 @@ HOME = {"produce": "fridge", "meat": "fridge", "dairy": "fridge", "frozen": "fre
 # Phrases are checked first, so "ice cream" beats "cream" and "fruit snacks" beats "fruit".
 _PHRASES = {
     "ice cream": "frozen", "freeze dried": "snacks", "mac cheese": "pantry", "mac and cheese": "pantry",
+    "candy corn": "snacks", "diced tomatoes": "pantry", "crushed tomatoes": "pantry", "peeled tomatoes": "pantry",
+    "stewed tomatoes": "pantry", "tomato paste": "pantry", "tomato sauce": "pantry", "san marzano": "pantry",
     "cheese balls": "snacks", "cheese pizza": "frozen", "evaporated milk": "pantry", "condensed milk": "pantry",
     "almond milk": "dairy", "oat milk": "dairy", "beef jerky": "snacks", "tater tots": "frozen", "pizza rolls": "frozen", "frozen pizza": "frozen",
     "sour cream": "dairy", "half and half": "dairy", "cottage cheese": "dairy", "cream cheese": "dairy",
@@ -67,7 +69,10 @@ def guess(name: str) -> str:
     # The last known word usually names the thing ("strawberry yogurt" is yogurt, "chocolate milk" is milk).
     for w in reversed(text.split()):
         if w in _SINGLE:
-            return _SINGLE[w]
+            sec = _SINGLE[w]
+            if sec == "produce" and any(f" {c} " in text for c in ("can", "cans", "canned")):
+                return "pantry"                     # canned tomatoes and corn live in the pantry aisle
+            return sec
     return "other"
 
 

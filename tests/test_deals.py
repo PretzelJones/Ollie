@@ -124,3 +124,26 @@ def test_store_ad_is_grouped(conn, settings, client):
     assert eggs["size_text"] == "12 ct. ctn." and eggs["price"] == 1.79
     assert client.get("/v1/deals/ad/costco", headers=H).status_code == 404
     assert client.get("/v1/deals/ad/giant", headers=H).json()["count"] == 0       # the client's own empty database
+
+
+def test_ad_items_link_to_the_store_site(conn, settings):
+    assert deals.product_url("http://www.walmart.com/ip/5136011926?adid=1500&veh=dsn") == "https://www.walmart.com/ip/5136011926"
+    assert deals.product_url("https://www.harristeeter.com/pr/3-day-sale") is None          # a savings page, not the product
+    assert deals.search_words("14.5 - 15 oz Hunt's or 10 oz. Rotel Can Tomatoes") == "Hunt's or Rotel Can Tomatoes"
+    assert deals.search_words("Farmers Market Honey Crisp Apples") == "Honey Crisp Apples"
+    url, kind = deals.link({"store": "harris_teeter", "name": "Farmers Market Hass Avocados", "url": None})
+    assert kind == "search" and url == "https://www.harristeeter.com/search?query=Hass%20Avocados"
+    assert deals.link({"store": "sams", "name": "x", "url": "https://www.samsclub.com/ip/abc/123"}) == ("https://www.samsclub.com/ip/abc/123", "product")
+    DETAILS[11]["ttm_url"] = "https://giantfood.com/savings"                                 # Giant's ads only point at this
+    deals.refresh(conn, settings, fetch=FakeFetch(), pause=0)
+    ad = deals.store_ad(conn, "giant")
+    eggs = [i for g in ad["groups"] for i in g["items"] if "Eggs" in i["name"]][0]
+    assert eggs["link_kind"] == "search" and eggs["link"].startswith("https://giantfood.com/product-search/")
+
+
+def test_canned_produce_and_candy_go_in_the_right_aisle():
+    from app import sections
+    assert sections.guess("14.5 - 15 oz Hunt's or 10 oz. Rotel Can Tomatoes") == "pantry"
+    assert sections.guess("Cento San Marzano Peeled Tomatoes") == "pantry"
+    assert sections.guess("Brach's Candy Corn") == "snacks"
+    assert sections.guess("Roma tomatoes") == "produce" and sections.guess("Sweet corn") == "produce"

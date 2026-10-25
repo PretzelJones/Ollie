@@ -262,6 +262,10 @@ def _migrate(conn: sqlite3.Connection) -> None:
     if "skipped_at" not in cols:
         conn.execute("ALTER TABLE plan_days ADD COLUMN skipped_at TEXT")          # "not made": 8 PM leaves it alone
         conn.execute("ALTER TABLE plan_days ADD COLUMN reminded_at TEXT")         # the evening reminder went out
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(ad_items)")}
+    if "url" not in cols:
+        conn.execute("ALTER TABLE ad_items ADD COLUMN url TEXT")                 # the product's own page, when the ad has one
+        conn.execute("UPDATE ad_items SET detail_done=0 WHERE store IN ('walmart','sams')")   # look them up again for it
     # Generic names ('Spaghetti') and how much one package holds. (brand is unused: the family doesn't track brands.)
     for table in ("items", "pending_items"):
         cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}

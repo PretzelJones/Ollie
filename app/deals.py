@@ -162,8 +162,9 @@ def refresh(conn, settings: Settings, fetch=None, pause: float = 0.6) -> dict:
             continue
         d = d.get("item", d) if isinstance(d, dict) else {}
         unit = " ".join(x for x in (d.get("pre_price_text"), d.get("post_price_text")) if x) or None
-        conn.execute("UPDATE ad_items SET unit_text=?, size_text=?, sale_story=?, detail_done=1 WHERE id=?",
-                     (unit, size_of(d.get("description")), (d.get("sale_story") or None)[:160] if d.get("sale_story") else None, aid))
+        conn.execute("UPDATE ad_items SET unit_text=?, size_text=?, sale_story=?, url=?, detail_done=1 WHERE id=?",
+                     (unit, size_of(d.get("description")), (d.get("sale_story") or None)[:160] if d.get("sale_story") else None,
+                      product_url(d.get("ttm_url")), aid))
         n_details += 1
     conn.execute("INSERT INTO usage_log(ts,feature,model,input_tokens,output_tokens,est_cost) VALUES(?,?,?,?,?,?)",
                  (core.now(), "deals_refresh", "flipp", 0, 0, 0.0))
@@ -189,10 +190,46 @@ def last_refresh(conn) -> str | None:
     return r[0] if r else None
 
 
+# ------------------------------------------------------------------ links to the store's own site
+
+# Walmart and Sam's ads carry the product page itself. The others only point at a general savings page, so the app
+# opens the store's own search for the item instead.
+_PRODUCT_PAGE = re.compile(r"^https?://(?:www\.)?(?:walmart\.com|samsclub\.com)/ip/", re.I)
+SEARCH = {"harris_teeter": "https://www.harristeeter.com/search?query={q}",
+          "giant": "https://giantfood.com/product-search/{q}",
+          "target": "https://www.target.com/s?searchTerm={q}",
+          "walmart": "https://www.walmart.com/search?q={q}",
+          "sams": "https://www.samsclub.com/s/{q}"}
+
+
+def product_url(url: str | None) -> str | None:
+    """The ad's link, kept only when it's the product's own page (tracking codes dropped)."""
+    if not url or not _PRODUCT_PAGE.match(url):
+        return None
+    return url.split("?")[0].replace("http://", "https://")[:300]
+
+
+def search_words(name: str) -> str:
+    """'14.5 - 15 oz Hunt's or 10 oz. Rotel Can Tomatoes' -> "Hunt's or Rotel Can Tomatoes": what to type in the store's search."""
+    t = _SIZE.sub(" ", name)
+    t = re.sub(r"^\s*(?:farmers market|harris teeter|giant|good & gather|great value|member's mark)\s+", "", t, flags=re.I)
+    return " ".join(t.split())[:100] or name[:100]
+
+
+def link(a: dict) -> tuple[str | None, str | None]:
+    """(url, 'product' | 'search') for an ad item."""
+    if a.get("url"):
+        return a["url"], "product"
+    tpl = SEARCH.get(a["store"])
+    return (tpl.format(q=urllib.parse.quote(search_words(a["name"]))), "search") if tpl else (None, None)
+
+
 # ------------------------------------------------------------------ report
 
 def _deal(a: dict) -> dict:
-    return {k: a[k] for k in ("id", "store", "name", "price", "unit_text", "size_text", "sale_story", "valid_to", "match")}
+    url, kind = link(a)
+    return {**{k: a[k] for k in ("id", "store", "name", "price", "unit_text", "size_text", "sale_story", "valid_to", "match")},
+            "link": url, "link_kind": kind}
 
 
 def report(conn) -> dict:

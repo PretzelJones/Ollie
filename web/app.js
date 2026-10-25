@@ -1105,7 +1105,7 @@ function adBrowser(st, onList) {
   const results = h("div", {});
   const search = h("input", { type: "search", placeholder: `Search ${STORE_NAMES[st]}'s ad`, "aria-label": "Search the ad", oninput: debounce(() => draw(), 200) });
   const row = a => h("div", { class: "rowx" },
-    h("span", { class: "name" }, a.name, h("span", { class: "sub" }, [a.size_text, a.sale_story, until(a)].filter(Boolean).join(" · "))),
+    h("span", { class: "name" }, a.name, h("span", { class: "sub" }, [a.size_text, a.sale_story, until(a)].filter(Boolean).join(" · ")), storeLink(a)),
     h("span", { class: "qty" }, fmtPrice(a)),
     addOrRemove(a));
   const addOrRemove = a => {
@@ -1144,6 +1144,13 @@ function adBrowser(st, onList) {
   return box;
 }
 
+/* "View at Walmart ↗" (the product's own page) or "Find at Harris Teeter ↗" (the store's search for it). */
+function storeLink(d) {
+  if (!d.link) return null;
+  return h("a", { class: "store-link", href: d.link, target: "_blank", rel: "noopener noreferrer", onclick: ev => ev.stopPropagation() },
+    `${d.link_kind === "product" ? "View" : "Find"} at ${STORE_NAMES[d.store]} ↗`);
+}
+
 function dealTag(D, i, where) {
   const all = (D && D.lines[i.id]) || [];
   let ds = all.filter(d => d.match === "exact"), similar = false;
@@ -1167,7 +1174,7 @@ function editListItem(i, L) {
     (() => { const ds = (state.deals && state.deals.lines[i.id]) || [];
       return ds.length ? [h("label", {}, "In this week's ads"), ds.map(d => h("div", { class: "rowx" },
         h("span", { class: "name" }, STORE_NAMES[d.store] + ": " + d.name,
-          h("span", { class: "sub" }, [d.size_text, d.sale_story, until(d), d.match === "similar" ? "similar item" : null].filter(Boolean).join(" · "))),
+          h("span", { class: "sub" }, [d.size_text, d.sale_story, until(d), d.match === "similar" ? "similar item" : null].filter(Boolean).join(" · ")), storeLink(d)),
         h("span", { class: "qty" }, fmtPrice(d))))] : null; })(),
     h("div", { class: "row", style: "margin-top:16px" },
       h("button", { class: "primary grow", onclick: async () => {

@@ -249,6 +249,10 @@ button.linkish.danger-link { color: var(--bad); }
 .quiet-btn { width: 100%; background: none; border: 1px dashed var(--line); color: var(--muted); }
 .ideas h2 { margin-top: 18px; }
 
+/* weekly ad: link to the item on the store's own site */
+a.store-link { display: inline-block; margin-top: 2px; padding: 4px 0; font-size: .85rem; font-weight: 600; color: var(--accent); text-decoration: none; }
+a.store-link:active { opacity: .6; }
+
 /* Chat: older talk folded away */
 details.earlier { margin: 8px 0; }
 details.earlier > summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
