@@ -931,7 +931,7 @@ async function miniChat() {
         if (!confirm("Clear this conversation?")) return;
         try { await api("/chat?thread=add", { method: "DELETE" }); chat.addMessages = []; miniChat(); } catch (e) { toast(e.message); } } }, "Clear") : null,
       h("button", { onclick: close }, "Close")),
-    h("p", { class: "sub wrap", style: "margin:4px 0 0" }, `A separate chat from the Ollie tab. ${assistant.name} can see what the photos found: ask a question, or say what to fix, like “these go in the freezer” or “that's Alfredo, not pasta sauce”.`),
+    h("p", { class: "sub wrap", style: "margin:4px 0 0" }, `Ask a question, or tell ${assistant.name} what to fix.`),
     h("div", { class: "chatlog mini" }, recent.map(m => bubble(m, true)),
       chat.waiting ? h("div", { class: "msg ai" }, h("span", { class: "spinner" }), "Thinking…") : null,
       chat.error ? h("p", { class: "muted" }, chat.error) : null),
