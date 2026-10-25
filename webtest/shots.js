@@ -17,7 +17,7 @@ const post = (p, b) => fetch(BASE + "/v1" + p, { method: "POST", headers: hdr, b
   page.on("pageerror", e => console.log("PAGE ERROR", e.message));
   await page.goto(BASE + "/"); await page.waitForTimeout(1200);
   const shot = async n => { await page.waitForTimeout(500); await page.screenshot({ path: `${OUT}/${n}.png` }); console.log("saved", n); };
-  await shot("1-capture");
+  await page.click('#tabs button[data-tab="capture"]'); await shot("1-capture");
   await page.click('#tabs button[data-tab="pantry"]'); await shot("2-pantry");
   await page.fill("#view input[type=search]", "pum"); await page.waitForTimeout(800); await shot("2b-pantry-search"); await page.click("#view .search-clear"); await page.waitForTimeout(800);
   await page.click("text=Select"); await shot("3-pantry-select");
@@ -43,10 +43,9 @@ const post = (p, b) => fetch(BASE + "/v1" + p, { method: "POST", headers: hdr, b
   await page.click('#tabs button[data-tab="list"]'); await page.click('#tabs button[data-tab="dinner"]'); await shot("6-week");
   await page.locator(".dayrow").nth(1).click(); await page.waitForTimeout(800); await shot("7-day-sheet");
   await page.keyboard.press("Escape");
-  await page.click("summary:has-text('Family and who eats what')"); await page.waitForTimeout(400);
-  await page.locator("summary:has-text('Family and who eats what')").scrollIntoViewIfNeeded(); await shot("8-family");
-  await page.click("summary:has-text('Family and who eats what')");
-  await page.keyboard.press("Escape");
+  await page.click("text=Meals & family"); await page.waitForTimeout(1000);
+  await page.click("#sheet summary:has-text('Family and who eats what')"); await page.waitForTimeout(400); await shot("8-family");
+  await page.click("#sheet >> text=Done");
   page.on("dialog", d => d.accept("Elizabeth"));
   for (const t of ["diapers", "paper towels", "Kids want the strawberry yogurt again"]) await post("/board", { text: t, author: "Sean" });
   await page.click('#tabs button[data-tab="chat"]'); await shot("10-chat-empty");
@@ -83,7 +82,7 @@ const post = (p, b) => fetch(BASE + "/v1" + p, { method: "POST", headers: hdr, b
   await lctx.addInitScript(t => { try { localStorage.setItem("token", JSON.stringify(t)); } catch {} }, TOKEN);
   const lp = await lctx.newPage();
   await lp.goto(BASE + "/"); await lp.waitForTimeout(1000);
-  for (const t of ["dinner", "board", "chat", "list", "capture", "review", "pantry"]) {
+  for (const t of ["dinner", "list", "capture", "chat", "pantry"]) {
     await lp.click(`#tabs button[data-tab="${t}"]`); await lp.waitForTimeout(700);
     await lp.screenshot({ path: `${OUT}/light-${t}.png` });
   }
