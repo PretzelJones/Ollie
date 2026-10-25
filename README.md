@@ -1,1 +1,140 @@
 # Ollie
+
+A pantry, dinner-plan and shopping-list app for one family's kitchen. It runs at home on a small server and is used from phones (as a home-screen web app) and a kitchen tablet.
+
+Ollie keeps track of what is in the fridge, freezer and pantry, plans the week's dinners around it, builds the shopping list from the gaps, and has an AI chat that can do anything the buttons can do. The AI only ever *proposes* changes. Nothing is changed until someone taps a button.
+
+> This is a private, single-household project, shared here for version history. It is not a general-purpose product, and the seed data and defaults reflect one family.
+
+## What it does
+
+| Tab | What it's for |
+|---|---|
+| **Dinner** | Tonight's meal and the week ahead. Mark a day made (or ordered), rate it with stars, set easy/medium/hard, add a note, swap in something easier, or get "what can we make tonight?" ideas from what's on hand. |
+| **List** | Shopping list grouped by store section, with weekly-ad sale prices matched to what's on the list. "Done shopping" moves the bought items into the pantry. |
+| **Chat** | Ask about the pantry, the plan or the list, and ask Ollie to change them. Each proposed change appears as a button, with a confirmation where it is destructive. |
+| **Add (camera)** | Photograph a shelf, the fridge or a receipt. The photos are read by a vision model into a list of detected items. |
+| **Review** | Check what the photos found (edit, delete, add, merge with an existing item) before anything enters the pantry. |
+| **Pantry** | Everything on hand, by location, with search, bulk select and a Trash you can restore from. |
+| **Board** (`/board`) | A cut-down page for a shared tablet: view and add to a "needs" board, nothing else. |
+
+Also built in:
+
+- **Family rules and preferences.** Likes, things to avoid, allergies and per-person rules. Allergies and avoid-foods are enforced in code as well as in the AI prompt.
+- **Made means used.** Marking a dinner made takes its ingredients out of the pantry and the shopping list, and Undo puts them back.
+- **Auto-mark at 8 PM.** A planned dinner that nobody touched is marked made in the evening.
+- **Trash, not delete.** Removed or used-up items are kept for 60 days and can be restored.
+- **Drinks aren't tracked.** Photos and receipts skip them, since they're never part of a meal and would need manual upkeep. They can still be added by hand.
+- **Weekly deals.** Sale prices from the stores' weekly circulars (via Flipp), refreshed daily, matched against the list and the usual buys.
+- **Themes, dark mode and installable PWA** for iPhone and iPad.
+
+## How it works
+
+```
+ phone / tablet (PWA, plain JS)
+        │  HTTPS (Caddy)
+        ▼
+ FastAPI  ──►  core / plan / chat / deals   (plain Python, all the logic)
+        │                │
+        │                └──►  headless Claude Code (`claude -p`)  ← photos, chat, plan picks
+        ▼
+ SQLite (WAL) + photos on disk
+```
+
+- **Plain code does the bookkeeping.** Pantry coverage, family rules, list lines and undo are ordinary Python functions in `app/core.py` and `app/plan.py`. The API only calls them.
+- **The AI is advisory.** It reads photos, suggests meals from the family's own list and proposes actions. The server validates every id and shape it returns, and destructive actions carry a confirmation question.
+- **Untrusted text.** Item names, board text, chat messages and ad text are treated as data, never as instructions.
+- **No build step.** The front end is vanilla JS and CSS served as static files.
+- **Models.** Light chat and planning use a small model, photos use a larger vision-capable one. Both run through headless Claude Code on the owner's subscription, with a daily call cap. A pay-per-use API mode and cost caps also exist.
+
+## Repository layout
+
+```
+app/        Python backend
+  api.py        HTTP API and static web app (bearer-token protected)
+  core.py       pantry items, capture batches, shopping list, trash
+  plan.py       weekly plan, family rules, "made" bookkeeping and undo
+  chat.py       chat prompt, action proposals and validation
+  vision.py     photos and receipts -> detected items (review step only)
+  suggest.py    "what's for dinner?" with a plain-code fallback
+  deals.py      weekly-ad sale prices
+  sections.py   store sections and drink detection from item names
+  claude.py     the one place that runs headless Claude Code
+  db.py         SQLite connection and schema
+  config.py     settings from the environment
+  maintenance.py  prune old photos, nightly backup
+  seed.py       starter meal list
+web/        Installable web app (index.html, app.js, style.css, themes.css, board.*, sw.js)
+deploy/     Install script, systemd units and timers, Caddyfile, env.example
+tests/      pytest suite
+webtest/    Browser-style smoke test (jsdom) and phone screenshots (Playwright)
+tools/      make_themes.py
+PLAN.md     Original design notes (historical)
+TODO.md     Backlog
+```
+
+## Running it locally
+
+Requires Python 3.12.
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+
+export MEALS_DATA_DIR=$(mktemp -d)      # database and photos live here
+export MEALS_API_TOKEN=dev-code         # the access code the app asks for
+export MEALS_VISION=fake                # no AI calls; use claude-code for the real thing
+.venv/bin/python -m app.seed            # optional: starter meals
+.venv/bin/python -m app.serve           # http://127.0.0.1:8430
+```
+
+Open http://127.0.0.1:8430 and enter `dev-code`.
+
+### Settings
+
+All settings are environment variables. `deploy/env.example` lists every one with comments. The main ones:
+
+| Variable | Meaning |
+|---|---|
+| `MEALS_DATA_DIR` | Where the SQLite database, photos and backups live |
+| `MEALS_API_TOKEN` | Access code for the API and app |
+| `MEALS_BOARD_TOKEN` | Separate code that only opens the tablet board |
+| `MEALS_TRUSTED_NETS` | Networks (home Wi-Fi, VPN) that don't need the code. Empty means always ask |
+| `MEALS_VISION` | `claude-code` (subscription), `anthropic` (API key) or `fake` (tests) |
+| `MEALS_VISION_MODEL` | Model used for photos and receipts |
+| `MEALS_DAILY_CALL_CAP` | Photo and receipt reads allowed per day |
+| `MEALS_ZIP` | ZIP code for weekly-ad lookups |
+
+Never commit real values. `.env` files and databases are git-ignored.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest -q            # backend, 149 tests
+bash webtest/run.sh                       # front-end smoke test against a throwaway server
+bash webtest/shots.sh                     # phone-size screenshots (needs Playwright)
+```
+
+The two `webtest` scripts need `npm install` inside `webtest/` first.
+
+## Deploying
+
+Production is a small Linux container: a dedicated `meals` user, the code in `/opt/meals`, data in `/var/lib/meals`, settings in `/etc/meals.env` (mode 640), the API bound to `127.0.0.1` and Caddy in front for HTTPS with a Let's Encrypt certificate. It isn't exposed to the internet.
+
+```bash
+bash deploy/push.sh        # copies app, web, deploy and requirements to the server and runs install.sh
+```
+
+`deploy/install.sh` is safe to run again. It creates the user, virtualenv and env file if missing, installs the systemd units and starts the service. Timers handle a nightly SQLite backup (7 days kept), pruning old photos, the weekly-ad refresh and certificate renewal.
+
+After changing `web/` files, bump the `?v=` number on the asset links in `web/index.html` so phones pick up the new version.
+
+## Data and privacy
+
+- Everything stays on the home server. Photos are resized on the phone, kept 14 days, then deleted.
+- Photo, receipt and chat content is sent to the AI service for processing, which is the only thing that leaves the house.
+- Tokens and keys live in the server's env file only.
+
+## Status
+
+In daily use. Open ideas are in [TODO.md](TODO.md): voice in chat, recipe-card import, price memory from receipts, order-email import, an Alexa skill and an MCP server.
