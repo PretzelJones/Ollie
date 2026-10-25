@@ -293,3 +293,13 @@ details.earlier > summary { cursor: pointer; color: var(--muted); font-size: .9r
 .side-btns { margin-top: 8px; }
 .side-btns button { min-height: 44px; font-size: .95rem; }
 .side-choice button, .side-btns button { padding: 6px 8px; font-size: .95rem; white-space: nowrap; }
+
+/* the meals to pick from, under the Meal box */
+.meal-list { max-height: 34vh; overflow-y: auto; margin-top: 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); -webkit-overflow-scrolling: touch; }
+.pick-head { position: sticky; top: 0; padding: 6px 12px; font-size: .78rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  color: var(--muted); background: color-mix(in srgb, var(--accent) 8%, var(--card)); }
+.meal-pick { display: flex; width: 100%; align-items: center; gap: 8px; min-height: 48px; padding: 6px 12px; text-align: left; border: 0;
+  border-bottom: 1px solid var(--line); border-radius: 0; background: none; color: var(--ink); }
+.meal-pick:last-child { border-bottom: 0; }
+.meal-pick .grow { flex: 1; min-width: 0; }
+.meal-pick .sub { flex: none; width: auto; }

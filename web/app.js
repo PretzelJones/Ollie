@@ -703,9 +703,20 @@ async function daySheet(d, W, days, i, go) {
   // One box: type to search our meals (or pick from the list); a name we don't have can be saved as a new meal.
   const dinners = meals.filter(m => m.kind !== "dessert");
   const byName = n => dinners.find(m => m.name.toLowerCase() === n.trim().toLowerCase());
-  const mealList = h("datalist", { id: "mealnames" }, dinners.map(m => h("option", { value: m.name })));
-  const meal = h("input", { type: "text", id: "daymeal", list: "mealnames", value: p ? p.title : "", placeholder: "Search our meals or type one",
+  const meal = h("input", { type: "text", id: "daymeal", value: p ? p.title : "", placeholder: "Search our meals or type one",
     "aria-label": "Meal", autocomplete: "off" });
+  // The list of our meals sits right under the box (grouped like the Meals list) and narrows as you type; tap one to pick it.
+  const pickList = h("div", { class: "meal-list" });
+  let choosing = !p, filtering = false;                   // open when nothing is planned; collapsed once a meal is picked
+  const drawPick = () => {
+    const q = filtering ? meal.value.trim().toLowerCase() : "";       // the box still holding today's meal shows the whole list
+    const groups = Object.entries(MEAL_KINDS).filter(([k]) => k !== "dessert")
+      .map(([k, label]) => [label, dinners.filter(m => m.kind === k && (!q || m.name.toLowerCase().includes(q)))]).filter(([, g]) => g.length);
+    pickList.hidden = !choosing || !groups.length;
+    fill(pickList, groups.map(([label, g]) => [h("div", { class: "pick-head" }, label),
+      g.map(m => h("button", { type: "button", class: "meal-pick", onclick: () => { meal.value = m.name; choosing = false; filtering = false; drawPick(); showKind(); } },
+        h("span", { class: "grow" }, m.name), h("span", { class: "sub" }, [m.effort, m.likes != null ? "★ " + m.likes : null].filter(Boolean).join(" · "))))]));
+  };
   const keep = h("input", { type: "checkbox", id: "keepmeal" });
   const keepIng = h("textarea", { rows: 4, placeholder: "One per line, e.g.\n1 box spaghetti\n1 lb ground beef\n1 jar pasta sauce", hidden: true, "aria-label": "Main ingredients" });
   keep.onchange = () => { keepIng.hidden = !keep.checked; if (keep.checked) keepIng.focus(); };
@@ -715,13 +726,15 @@ async function daySheet(d, W, days, i, go) {
   const known = h("div", { class: "sub wrap" });
   const showKind = () => { const v = meal.value.trim(), m = byName(v);
     isNew.hidden = !v || !!m; known.textContent = m ? `One of our meals${m.effort ? " · " + m.effort : ""}${m.likes != null ? " · ★ " + m.likes : ""}` : v ? "Not one of our meals yet" : ""; };
-  meal.addEventListener("input", showKind); showKind();
+  meal.addEventListener("input", () => { choosing = true; filtering = true; drawPick(); showKind(); });
+  meal.addEventListener("click", () => { choosing = true; filtering = false; drawPick(); try { meal.select(); } catch { /* typing still replaces it */ } });
+  showKind(); drawPick();
   const note = h("input", { type: "text", value: p?.note ?? "", placeholder: "e.g. Elizabeth working late" });
   const close = () => { sheet.close(); renderDinner(); };
   const action = (label, sub, onclick, cls = "") => h("button", { class: "action-row " + cls, onclick },
     h("span", { class: "grow" }, label, sub ? h("span", { class: "sub wrap" }, sub) : null), h("span", { class: "chev", "aria-hidden": "true" }, "›"));
-  fill(sheet, h("h2", { style: "margin-top:0" }, dayName(d.day, i)), mealList,
-    h("label", {}, "Meal"), meal, known, isNew, h("label", {}, "Note (optional)"), note,
+  fill(sheet, h("h2", { style: "margin-top:0" }, dayName(d.day, i)),
+    h("label", {}, "Meal"), meal, pickList, known, isNew, h("label", {}, "Note (optional)"), note,
     p ? h("div", { style: "margin-top:6px" }, swapLines(d)) : null,
     p && p.kind !== "takeout" ? sidesBlock(d, W, days, i, go) : null,
     p?.why ? h("div", { class: "sub wrap" }, "Why: " + p.why) : null,
