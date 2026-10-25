@@ -8,8 +8,6 @@ import ipaddress
 import logging
 import secrets
 import threading
-from datetime import datetime
-from zoneinfo import ZoneInfo
 from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Header, HTTPException, Request, UploadFile
@@ -18,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from . import chat as chatmod, core, db, deals, plan, sections, suggest, vision
+from . import chat as chatmod, core, db, deals, needs as needsmod, plan, push, sections, suggest, vision
 from .config import LOCATIONS, Settings
 
 log = logging.getLogger("meals.api")
@@ -36,6 +34,9 @@ class NewItem(BaseModel):
     qty_unit: str | None = None
     qty_note: str | None = None
     use_by: str | None = None
+    brand: str | None = None
+    pkg_size: float | None = None
+    pkg_unit: str | None = None
 
 
 class ItemPatch(BaseModel):
@@ -46,6 +47,42 @@ class ItemPatch(BaseModel):
     qty_note: str | None = None
     use_by: str | None = None
     category: str | None = None
+    brand: str | None = None
+    pkg_size: float | None = None
+    pkg_unit: str | None = None
+    confidence: float | None = None              # 1 = "looks right" (clears the unsure question)
+
+
+class Made(BaseModel):
+    by: str | None = None
+
+
+class MadeOther(BaseModel):
+    meal_id: int | None = None
+    name: str | None = None
+    by: str | None = None
+
+
+class RanOut(BaseModel):
+    ids: list[int]
+
+
+class LineAmount(BaseModel):
+    line: str
+    amount: str
+
+
+class SkipNeed(BaseModel):
+    key: str
+
+
+class PushSub(BaseModel):
+    subscription: dict
+    who: str | None = None
+
+
+class PushEndpoint(BaseModel):
+    endpoint: str
 
 
 class BulkItems(BaseModel):
@@ -173,6 +210,9 @@ class PendingPatch(BaseModel):
     qty_unit: str | None = None
     qty_note: str | None = None
     decision: str | None = None
+    brand: str | None = None
+    pkg_size: float | None = None
+    pkg_unit: str | None = None
 
 
 class NewPending(BaseModel):
@@ -181,6 +221,9 @@ class NewPending(BaseModel):
     qty_unit: str | None = None
     qty_note: str | None = None
     location: str | None = None
+    brand: str | None = None
+    pkg_size: float | None = None
+    pkg_unit: str | None = None
 
 
 def resize_jpeg(data: bytes, max_edge: int) -> bytes:
@@ -338,12 +381,34 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @app.post("/v1/items", dependencies=api, status_code=201)
     @synced
     def new_item(body: NewItem, c=Depends(conn_dep)):
-        return core.add_item(c, **body.model_dump(), source="manual")
+        """Typed in by hand. The same food already in that spot gets the new amount added instead of a second row."""
+        item, merged = core.add_or_merge(c, **body.model_dump(), mode="add", source="manual")
+        return {**item, "merged": merged}
 
     @app.get("/v1/items/trash", dependencies=api)
     @synced
     def items_trash(c=Depends(conn_dep)):
-        return {"items": core.trash_items(c), "days": core.TRASH_DAYS}
+        return plan.trash(c)
+
+    @app.post("/v1/uses/{use_id}/undo", dependencies=api)
+    @synced
+    def undo_use(use_id: int, c=Depends(conn_dep)):
+        item = plan.restore_use(c, use_id)
+        if item is None:
+            raise HTTPException(404, "already put back")
+        return item
+
+    @app.get("/v1/needs", dependencies=api)
+    @synced
+    def needs_list(c=Depends(conn_dep)):
+        groups = needsmod.questions(c)
+        return {"groups": groups, "count": sum(len(g["questions"]) for g in groups)}
+
+    @app.post("/v1/needs/skip", dependencies=api)
+    @synced
+    def needs_skip(body: SkipNeed, c=Depends(conn_dep)):
+        needsmod.skip(c, body.key)
+        return {"ok": True}
 
     @app.post("/v1/items/{item_id}/restore", dependencies=api)
     @synced
@@ -405,6 +470,46 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     def rate_meal(meal_id: int, body: Rating, c=Depends(conn_dep)):
         core.rate_meal(c, meal_id, body.day, body.rating)
         return {"ok": True, "meal": core.get_family_meal(c, meal_id)}
+
+    @app.post("/v1/meals/{meal_id}/amount", dependencies=api)
+    @synced
+    def meal_line_amount(meal_id: int, body: LineAmount, c=Depends(conn_dep)):
+        m = core.set_ingredient_amount(c, meal_id, body.line, body.amount)
+        plan._resync_all(c)
+        return m
+
+    def read_photos(photos: list[UploadFile]) -> list[bytes]:
+        if not photos or len(photos) > 6:
+            raise HTTPException(400, "send 1 to 6 photos")
+        images = []
+        for ph in photos:
+            data = ph.file.read(settings.max_upload_bytes + 1)
+            if len(data) > settings.max_upload_bytes:
+                raise HTTPException(413, "photo too large")
+            try:
+                images.append(resize_jpeg(data, settings.max_image_edge))
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+        with lock:
+            if settings.daily_cost_cap > 0 and core.spend_today(conn) >= settings.daily_cost_cap:
+                raise HTTPException(429, "daily cost cap reached; try again tomorrow")
+            if settings.daily_call_cap > 0 and core.calls_today(conn) >= settings.daily_call_cap:
+                raise HTTPException(429, "daily read limit reached; try again tomorrow")
+        return images
+
+    @app.post("/v1/meals/from-photo", dependencies=api)
+    def meal_from_photo(photos: list[UploadFile] = File(...)):
+        """Reads a recipe card into a meal draft. Nothing is saved here: the app shows it to fix first."""
+        images = read_photos(photos)
+        try:
+            draft, usage = get_backend().read_recipe(images)
+        except Exception as exc:
+            log.exception("recipe photo failed")
+            raise HTTPException(502, f"couldn't read the recipe: {str(exc)[:150]}")
+        with lock:
+            core.log_usage(conn, feature="vision_recipe", model=usage.model, input_tokens=usage.input_tokens,
+                           output_tokens=usage.output_tokens, est_cost=vision.estimate_cost(settings, usage))
+        return draft
 
     @app.post("/v1/meals/draft-effort", dependencies=api, status_code=202)
     def draft_effort(tasks: BackgroundTasks):
@@ -502,10 +607,9 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
 
     @app.post("/v1/plan/{day}/made", dependencies=api)
     @synced
-    def plan_made(day: str, c=Depends(conn_dep)):
-        used = plan.apply_usage(c, day)
-        plan.sync_list(c, day)
-        return {"used": used, "day": plan.day_view(c, day)}
+    def plan_made(day: str, body: Made | None = None, c=Depends(conn_dep)):
+        r = plan.mark_made(c, day, by=body.by if body else None)
+        return {"used": r["used"], "cook_id": r["cook_id"], "day": plan.day_view(c, day)}
 
     @app.post("/v1/plan/{day}/undo-made", dependencies=api)
     @synced
@@ -513,6 +617,39 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
         n = plan.undo_usage(c, day)
         plan.sync_list(c, day)
         return {"restored": n, "day": plan.day_view(c, day)}
+
+    # ------------------------------------------- made meals (the check-in)
+    @app.post("/v1/cooked", dependencies=api, status_code=201)
+    @synced
+    def made_other(body: MadeOther, c=Depends(conn_dep)):
+        r = plan.made_other(c, meal_id=body.meal_id, name=body.name, by=body.by)
+        return plan.cook_view(c, r["cook_id"])
+
+    @app.get("/v1/cooked/{cook_id}", dependencies=api)
+    @synced
+    def cooked_view(cook_id: int, c=Depends(conn_dep)):
+        v = plan.cook_view(c, cook_id)
+        if v is None:
+            raise HTTPException(404, "no such meal")
+        return v
+
+    @app.post("/v1/cooked/{cook_id}/ran-out", dependencies=api)
+    @synced
+    def cooked_ran_out(cook_id: int, body: RanOut, c=Depends(conn_dep)):
+        return {"changed": plan.mark_ran_out(c, cook_id, body.ids), "cook": plan.cook_view(c, cook_id)}
+
+    @app.post("/v1/cooked/{cook_id}/reviewed", dependencies=api)
+    @synced
+    def cooked_reviewed(cook_id: int, c=Depends(conn_dep)):
+        plan.mark_reviewed(c, cook_id)
+        return {"ok": True}
+
+    @app.post("/v1/cooked/{cook_id}/undo", dependencies=api)
+    @synced
+    def cooked_undo(cook_id: int, c=Depends(conn_dep)):
+        if plan.cook_row(c, cook_id) is None:
+            raise HTTPException(404, "no such meal")
+        return {"restored": plan.undo_cook(c, cook_id)}
 
     @app.delete("/v1/plan/{day}", dependencies=api)
     @synced
@@ -547,19 +684,21 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @app.post("/v1/dinner/cooked", dependencies=api, status_code=201)
     @synced
     def cooked(body: Cooked, c=Depends(conn_dep)):
-        row = core.log_cooked(c, body.name, body.rating)
-        today = datetime.now(ZoneInfo("America/New_York")).date().isoformat()
+        """'We're making this': tonight's planned dinner (or takeout) is marked made; anything else is logged as made
+        outside the plan. Either way it's one made-meal row the check-in can show."""
+        today = core.local_today()
         planned = c.execute("SELECT kind, title FROM plan_days WHERE day=?", (today,)).fetchone()
-        matches = bool(planned) and planned["title"].lower() == body.name.strip().lower()
-        used = plan.apply_usage(c, today) if matches and planned["kind"] == "meal" else []
-        if matches and planned["kind"] == "takeout":                  # ordering out counts as dinner done too
-            c.execute("UPDATE plan_days SET used_at=? WHERE day=? AND used_at IS NULL", (core.now(), today))
-        taken = {r[0] for r in c.execute("SELECT item_id FROM plan_use WHERE day=?", (today,))} if used else set()
+        if planned and planned["title"].lower() == body.name.strip().lower():
+            r = plan.mark_made(c, today)
+        else:
+            r = plan.made_other(c, name=body.name)
+        if body.rating and r["cook_id"]:
+            c.execute("UPDATE meals_cooked SET rating=? WHERE id=?", (body.rating, r["cook_id"]))
+        taken = {u[0] for u in c.execute("SELECT item_id FROM plan_use WHERE cook_id=?", (r["cook_id"],))}
         cands = [i for i in core.match_items(c, body.have) if i["id"] not in taken]      # pantry items this meal probably uses up
         for i in cands:
-            i["measured"] = core.to_ounces(i["qty_num"], i["qty_unit"]) is not None          # weighed items shouldn't be marked "all gone"
-        row["candidates"], row["used"] = cands, used
-        return row
+            i["measured"] = core.measured(i)                                              # weighed items shouldn't be marked "all gone"
+        return {**plan.cook_row(c, r["cook_id"]), "candidates": cands, "used": r["used"]}
 
     @app.post("/v1/dinner", dependencies=api)
     def dinner(body: DinnerAsk):
@@ -637,22 +776,7 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @app.post("/v1/list/photo", dependencies=api)
     def shop_photo(photos: list[UploadFile] = File(...)):
         """Names what is in the photos so it can go on the list. Nothing is added here; the app asks first."""
-        if not photos or len(photos) > 6:
-            raise HTTPException(400, "send 1 to 6 photos")
-        images = []
-        for ph in photos:
-            data = ph.file.read(settings.max_upload_bytes + 1)
-            if len(data) > settings.max_upload_bytes:
-                raise HTTPException(413, "photo too large")
-            try:
-                images.append(resize_jpeg(data, settings.max_image_edge))
-            except ValueError as exc:
-                raise HTTPException(400, str(exc))
-        with lock:
-            if settings.daily_cost_cap > 0 and core.spend_today(conn) >= settings.daily_cost_cap:
-                raise HTTPException(429, "daily cost cap reached; try again tomorrow")
-            if settings.daily_call_cap > 0 and core.calls_today(conn) >= settings.daily_call_cap:
-                raise HTTPException(429, "daily read limit reached; try again tomorrow")
+        images = read_photos(photos)
         try:
             result = get_backend().identify(images, location="list", kind="list")
         except Exception as exc:
@@ -720,6 +844,37 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
         if not core.shop_remove(c, sid):
             raise HTTPException(404, "no such list item")
         return {"ok": True}
+
+    # ------------------------------------------- dinner reminder (push)
+    @app.get("/v1/push/key", dependencies=api)
+    def push_key():
+        with lock:
+            return {"key": push.public_key(settings), "remind_at": settings.remind_at}
+
+    @app.post("/v1/push/subscribe", dependencies=api)
+    @synced
+    def push_subscribe(body: PushSub, c=Depends(conn_dep)):
+        push.subscribe(c, body.subscription, body.who)
+        return {"ok": True}
+
+    @app.post("/v1/push/status", dependencies=api)
+    @synced
+    def push_status(body: PushEndpoint, c=Depends(conn_dep)):
+        return {"subscribed": push.subscribed(c, body.endpoint)}
+
+    @app.post("/v1/push/unsubscribe", dependencies=api)
+    @synced
+    def push_unsubscribe(body: PushEndpoint, c=Depends(conn_dep)):
+        return {"removed": push.unsubscribe(c, body.endpoint)}
+
+    @app.post("/v1/push/test", dependencies=api)
+    def push_test(body: PushEndpoint):
+        with lock:
+            n = push.send(conn, settings, {"title": "Ollie", "body": "Dinner reminders are on for this phone.",
+                                           "tag": "test", "url": "./#dinner"}, endpoint=body.endpoint)
+        if not n:
+            raise HTTPException(502, "the phone's push service didn't take it; try turning reminders off and on")
+        return {"sent": n}
 
     # ------------------------------------------------------------ deals
     @app.get("/v1/deals", dependencies=api)

@@ -30,11 +30,12 @@ if ! grep -q '^MEALS_BOARD_TOKEN=.' "$ENV_FILE"; then
 fi
 chown root:meals "$ENV_FILE"; chmod 640 "$ENV_FILE"
 cp "$SRC/deploy/meals-api.service" "$SRC/deploy/meals-backup.service" "$SRC/deploy/meals-backup.timer" \
-   "$SRC/deploy/meals-deals.service" "$SRC/deploy/meals-deals.timer" /etc/systemd/system/
+   "$SRC/deploy/meals-deals.service" "$SRC/deploy/meals-deals.timer" \
+   "$SRC/deploy/meals-tick.service" "$SRC/deploy/meals-tick.timer" /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable meals-api.service meals-backup.timer meals-deals.timer >/dev/null 2>&1
+systemctl enable meals-api.service meals-backup.timer meals-deals.timer meals-tick.timer >/dev/null 2>&1
 systemctl restart meals-api.service
-systemctl start meals-backup.timer meals-deals.timer
+systemctl start meals-backup.timer meals-deals.timer meals-tick.timer
 sleep 2
 systemctl is-active meals-api.service
 curl -fsS http://127.0.0.1:8430/v1/health && echo

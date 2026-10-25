@@ -53,6 +53,10 @@ class Settings:
     daily_chat_cap: int = field(default_factory=lambda: _int("MEALS_DAILY_CHAT_CAP", 0))
     # Weekly ads (deals) are looked up for this ZIP code.
     zip_code: str = field(default_factory=lambda: os.environ.get("MEALS_ZIP", "21114"))
+    # Evening dinner reminder (phones that turned it on), local time HH:MM. Push services want a contact: a mailto: or
+    # the site's https address.
+    remind_at: str = field(default_factory=lambda: os.environ.get("MEALS_REMIND_AT", "18:30"))
+    push_subject: str = field(default_factory=lambda: os.environ.get("MEALS_PUSH_SUBJECT", "mailto:ollie@example.com"))
     assistant_name: str = field(default_factory=lambda: os.environ.get("MEALS_ASSISTANT_NAME", "Ollie"))
     vision_model: str = field(default_factory=lambda: os.environ.get("MEALS_VISION_MODEL", "claude-sonnet-5-5"))
     vision_max_tokens: int = field(default_factory=lambda: _int("MEALS_VISION_MAX_TOKENS", 2000))

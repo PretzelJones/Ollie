@@ -44,7 +44,7 @@ def test_prompt_has_context_and_history(conn):
     core.board_add(conn, text="eggs")
     hist = [core.chat_add(conn, role="user", text="hi", author="Sean"), core.chat_add(conn, role="assistant", text="Hello!")]
     p = chat.build_prompt(conn, hist, "what can I make?", "Sean")
-    assert "Penne pasta (2 box)" in p and "NEEDS BOARD (already requested): eggs" in p
+    assert "Penne pasta (2 boxes)" in p and "NEEDS BOARD (already requested): eggs" in p
     assert "Sean: hi" in p and "Ollie: Hello!" in p and "Sean (new message): what can I make?" in p
 
 

@@ -25,6 +25,12 @@ class ScriptedVision:
             raise RuntimeError(self.fail)
         return vision.VisionResult(list(self.items), vision.Usage("scripted", 1000, 200))
 
+    def read_recipe(self, images):
+        self.calls.append({"n": len(images), "kind": "recipe"})
+        if self.fail:
+            raise RuntimeError(self.fail)
+        return vision.FakeVision().read_recipe(images)
+
 
 def jpeg(color=(200, 30, 30), size=(3000, 2000)) -> bytes:
     buf = io.BytesIO()

@@ -1,0 +1,10 @@
+[Unit]
+Description=Every 5 minutes: dinner reminder and 8 PM check
+
+[Timer]
+OnCalendar=*:0/5
+AccuracySec=30s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

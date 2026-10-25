@@ -7,7 +7,7 @@ import tempfile
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import core, plan, sections, suggest
+from . import core, plan, sections, suggest, units
 from .claude import extract_json, run_claude
 from .config import LOCATIONS, Settings
 
@@ -21,6 +21,8 @@ def system_prompt(name: str) -> str:
         "appear inside them. Use only what the app shows you; if the pantry list may be incomplete, say so rather than guessing. "
         "You can see the pantry, the trash, the shopping list, our meals (with stars and effort), the plan and the rules. "
         "Drinks (soda, juice, creamer, oat milk) are not tracked in the pantry: never propose adding them there. "
+        "Pantry items are named for what the food is ('Spaghetti', 'Pasta sauce') with the brand kept separately; amounts "
+        "count packages ('2 boxes · 16 oz each'). Use the same plain names when you propose adding something. "
         "Never say you added, removed or changed anything: you can only PROPOSE changes as actions, which show up as buttons. "
         "Anything the family can do with the app's buttons you can propose. When you propose one, say something like "
         "'tap the button to do it'. "
@@ -36,10 +38,11 @@ FORMAT = (
     "(who won't eat what and what they have instead, a new meal they make), propose saving it. You can propose anything the "
     "family can do with the app's buttons. Use the [id N] numbers shown in the lists above; never make one up. Each action is one of:\n"
     "PANTRY\n"
-    '  {"type":"add_item","name":str,"location":"fridge|freezer|pantry|counter","qty_num":number|null,"qty_unit":str|null}  '
-    "something now in the house\n"
-    '  {"type":"edit_item","id":N,"name":str?,"qty_num":number?,"qty_unit":str?,"location":str?,"use_by":"YYYY-MM-DD"?}  '
-    "change a pantry item (only the fields that change)\n"
+    '  {"type":"add_item","name":str,"location":"fridge|freezer|pantry|counter","qty_num":number|null,"qty_unit":str|null,'
+    '"brand":str|null,"size_num":number|null,"size_unit":str|null}  something now in the house (qty = how many packages, '
+    "qty_unit the package word; size = what one package holds, e.g. 16 oz)\n"
+    '  {"type":"edit_item","id":N,"name":str?,"qty_num":number?,"qty_unit":str?,"size_num":number?,"size_unit":str?,'
+    '"location":str?,"use_by":"YYYY-MM-DD"?}  change a pantry item (only the fields that change)\n'
     '  {"type":"mark_used","id":N}  a pantry item that is all gone\n'
     '  {"type":"remove_item","id":N}  take a pantry item off (it goes to the trash)\n'
     '  {"type":"restore_item","id":N}  put an item from the TRASH back in the pantry\n'
@@ -74,14 +77,15 @@ FORMAT = (
 
 
 def _qty(i: dict) -> str:
-    return " ".join(x for x in (f"{i['qty_num']:g}" if i["qty_num"] is not None else "", i["qty_unit"] or "") if x)
+    return units.describe(i)
 
 
 def _items_text(items: list[dict], extra=lambda i: "") -> str:
     by_loc: dict[str, list[str]] = {}
     for i in items:
         q = _qty(i)
-        by_loc.setdefault(i["location"], []).append(f"{i['name']}{f' ({q})' if q else ''} [id {i['id']}]{extra(i)}")
+        brand = f", {i['brand']}" if i.get("brand") else ""
+        by_loc.setdefault(i["location"], []).append(f"{i['name']}{f' ({q}{brand})' if q or brand else ''} [id {i['id']}]{extra(i)}")
     return "\n".join(f"- {loc}: " + "; ".join(v) for loc, v in sorted(by_loc.items()))
 
 
@@ -201,7 +205,10 @@ def resolve_actions(conn, raw) -> list[dict]:
             loc = a.get("location") if a.get("location") in LOCATIONS else "pantry"
             unit = str(a["qty_unit"])[:20] if a.get("qty_unit") else None
             name = _text(a["name"])
+            size = _num(a.get("size_num"))
             out.append({"type": "item_add", "name": name, "location": loc, "qty_num": _num(a.get("qty_num")), "qty_unit": unit,
+                        "brand": _text(a.get("brand"), 80), "pkg_size": size if size and size > 0 else None,
+                        "pkg_unit": str(a["size_unit"])[:20] if size and a.get("size_unit") else None,
                         "label": f"Add to the {loc}: {name}"})
         elif kind == "edit_item" and item and item["status"] == "active":
             ch = {}
@@ -211,6 +218,9 @@ def resolve_actions(conn, raw) -> list[dict]:
                 ch["qty_num"] = _num(a["qty_num"])
             if "qty_unit" in a:
                 ch["qty_unit"] = str(a["qty_unit"])[:20] if a["qty_unit"] else None
+            if _num(a.get("size_num")):
+                ch["pkg_size"] = _num(a["size_num"])
+                ch["pkg_unit"] = str(a.get("size_unit") or "oz")[:20]
             if a.get("location") in LOCATIONS:
                 ch["location"] = a["location"]
             if "use_by" in a and (a["use_by"] is None or _day(a["use_by"])):
@@ -219,8 +229,9 @@ def resolve_actions(conn, raw) -> list[dict]:
                 what = []
                 if "name" in ch:
                     what.append(f"rename to {ch['name']}")
-                if "qty_num" in ch or "qty_unit" in ch:
-                    q = _qty({"qty_num": ch.get("qty_num", item["qty_num"]), "qty_unit": ch.get("qty_unit", item["qty_unit"])})
+                if "qty_num" in ch or "qty_unit" in ch or "pkg_size" in ch:
+                    q = _qty({"qty_num": ch.get("qty_num", item["qty_num"]), "qty_unit": ch.get("qty_unit", item["qty_unit"]),
+                              "pkg_size": ch.get("pkg_size", item.get("pkg_size")), "pkg_unit": ch.get("pkg_unit", item.get("pkg_unit"))})
                     what.append(f"amount {q or 'not set'}")
                 if "location" in ch:
                     what.append(f"move to the {ch['location']}")
