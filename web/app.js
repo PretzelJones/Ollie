@@ -894,13 +894,15 @@ async function sendChat(text, context = null) {
   if (!text.trim() || chat.waiting) return;
   const author = await ensureWho();
   if (context === "add" && !chat.mini) await miniChat();  // the Who's this? sheet took the small chat's place: bring it back
-  chat.messages.push({ id: -1, role: "user", author, text, actions: [], created_at: new Date().toISOString() });
+  const key = context === "add" ? "addMessages" : "messages";                 // the Add screens' chat is its own thread
+  chat[key] = chat[key] || [];
+  chat[key].push({ id: -1, role: "user", author, text, actions: [], created_at: new Date().toISOString() });
   chat.waiting = true; chat.error = null; chatRedraw();
   try {
     const r = await api("/chat", { method: "POST", body: { text, author, context }, timeout: 90000 });
-    chat.messages = chat.messages.filter(m => m.id !== -1).concat(r.reply ? [r.message, r.reply] : [r.message]);
+    chat[key] = chat[key].filter(m => m.id !== -1).concat(r.reply ? [r.message, r.reply] : [r.message]);
     chat.error = r.error;
-  } catch (e) { chat.messages = chat.messages.filter(m => m.id !== -1); chat.error = e.message; chat.draft = text; }
+  } catch (e) { chat[key] = chat[key].filter(m => m.id !== -1); chat.error = e.message; chat.draft = text; }
   chat.waiting = false;
   chatRedraw();
 }
@@ -917,16 +919,19 @@ async function miniChat() {
   const sheet = $("#sheet");
   const opening = !chat.mini || !sheet.open;
   chat.mini = true;
-  if (!chat.messages || opening) { try { chat.messages = (await api("/chat")).messages; } catch (e) { toast(e.message); chat.mini = false; return; } }
-  const today = new Date().toDateString();
-  const recent = chat.messages.filter(m => m.id < 0 || new Date(m.created_at).toDateString() === today).slice(-6);
+  if (!chat.addMessages || opening) { try { chat.addMessages = (await api("/chat?thread=add")).messages; } catch (e) { toast(e.message); chat.mini = false; return; } }
+  const recent = chat.addMessages.slice(-8);
   const box = h("textarea", { rows: 2, placeholder: "e.g. The sauce is 2 jars, not 1", "aria-label": "Message to " + assistant.name, enterkeyhint: "send",
     onkeydown: ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); go(); } } });
   box.value = chat.draft || ""; chat.draft = "";
   const go = () => { const t = box.value; box.value = ""; sendChat(t, "add"); };
   const close = () => { chat.mini = false; sheet.close(); if (state.tab === "review") renderReview(); };
-  fill(sheet, h("div", { class: "row" }, h("h2", { class: "grow", style: "margin:0" }, "Ask " + assistant.name), h("button", { onclick: close }, "Close")),
-    h("p", { class: "sub wrap", style: "margin:4px 0 0" }, `${assistant.name} can see what the photos found. Ask a question, or say what to fix: “these go in the freezer”, “that's Alfredo, not pasta sauce”.`),
+  fill(sheet, h("div", { class: "row" }, h("h2", { class: "grow", style: "margin:0" }, "Ask " + assistant.name),
+      chat.addMessages.length ? h("button", { class: "linkish", onclick: async () => {
+        if (!confirm("Clear this conversation?")) return;
+        try { await api("/chat?thread=add", { method: "DELETE" }); chat.addMessages = []; miniChat(); } catch (e) { toast(e.message); } } }, "Clear") : null,
+      h("button", { onclick: close }, "Close")),
+    h("p", { class: "sub wrap", style: "margin:4px 0 0" }, `A separate chat from the Ollie tab. ${assistant.name} can see what the photos found: ask a question, or say what to fix, like “these go in the freezer” or “that's Alfredo, not pasta sauce”.`),
     h("div", { class: "chatlog mini" }, recent.map(m => bubble(m, true)),
       chat.waiting ? h("div", { class: "msg ai" }, h("span", { class: "spinner" }), "Thinking…") : null,
       chat.error ? h("p", { class: "muted" }, chat.error) : null),
@@ -1032,7 +1037,7 @@ async function renderList() {
   const weekly = open.filter(i => i.source === "weekly");
   const onSale = weekly.filter(i => dealTag(D, i, where)).length;
   const weeklyCard = weekly.length ? h("details", { class: "card", open: store.get("weeklyOpen", false), ontoggle: ev => store.set("weeklyOpen", ev.target.open) },
-    h("summary", {}, `Weekly regulars (${weekly.length})`, onSale ? h("span", { class: "deal", style: "display:inline;margin-left:8px" }, `${onSale} on sale`) : null),
+    h("summary", {}, `This week's regulars (${weekly.length})`, onSale ? h("span", { class: "deal", style: "display:inline;margin-left:8px" }, `${onSale} on sale`) : null),
     weekly.map(i => line(i, false))) : null;
   const groups = Object.keys(L.sections).map(k => [k, open.filter(i => i.section === k && i.source !== "weekly")]).filter(([, g]) => g.length);
   fill(view, h("h1", {}, "Shopping list"),
@@ -1067,16 +1072,16 @@ async function regularsCard() {
     try { await api("/staples", { method: "POST", body: { name } }); await renderList(); }
     catch (e) { toast(e.message); }
   };
-  const day = h("select", { "aria-label": "Day of the week", onchange: async () => { try { await api("/staples/day", { method: "PUT", body: { day: Number(day.value) } }); toast("Saved"); } catch (e) { toast(e.message); } } },
+  const day = h("select", { id: "weeklyday", "aria-label": "Day of the week", onchange: async () => { try { await api("/staples/day", { method: "PUT", body: { day: Number(day.value) } }); toast("Saved"); } catch (e) { toast(e.message); } } },
     days.map((d, n) => h("option", { value: n, selected: R.day === n }, d)));
-  fill(box, h("summary", {}, `Weekly regulars (${R.items.length})`),
-    h("p", { class: "muted" }, "These go on the list by themselves once a week, and get tagged when a store has them on sale."),
-    R.items.map(r => h("div", { class: "rowx" }, h("span", { class: "name" }, r.name),
-      h("button", { class: "adbtn on", "aria-label": "Stop buying weekly: " + r.name, onclick: async () => {
-        try { await api(`/staples/${r.id}`, { method: "DELETE" }); await renderList(); } catch (e) { toast(e.message); } } }, "✕"))),
-    h("div", { class: "row" }, h("div", { class: "grow" }, input), h("button", { class: "primary", onclick: add }, "Add")),
-    h("div", { class: "row", style: "margin-top:10px;align-items:center" }, h("span", { class: "muted grow" }, "Put them on the list every"), day),
-    R.items.length ? h("button", { style: "width:100%;margin-top:10px", onclick: async () => {
+  fill(box, h("summary", {}, `Manage weekly regulars (${R.items.length})`),
+    h("p", { class: "muted", style: "margin:8px 0" }, "These go on the list by themselves once a week, and get tagged when a store has them on sale."),
+    h("div", { class: "regulars" }, R.items.map(r => h("div", { class: "reg-row" }, h("span", { class: "reg-name" }, r.name),
+      h("button", { class: "reg-x", "aria-label": "Stop buying weekly: " + r.name, onclick: async () => {
+        try { await api(`/staples/${r.id}`, { method: "DELETE" }); await renderList(); } catch (e) { toast(e.message); } } }, "✕")))),
+    h("div", { class: "row", style: "margin-top:12px" }, h("div", { class: "grow" }, input), h("button", { class: "primary", onclick: add }, "Add")),
+    h("label", { class: "field-label", for: "weeklyday" }, "Put them on the list every"), day,
+    R.items.length ? h("button", { style: "width:100%;margin-top:12px", onclick: async () => {
       try { const r = await api("/staples/add-now", { method: "POST" }); toast("On the list now"); await renderList(); } catch (e) { toast(e.message); } } }, "Put them on the list now") : null);
   return box;
 }

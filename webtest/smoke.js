@@ -255,12 +255,12 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   click([...w.document.querySelectorAll("#view button")].find(x => x.textContent === "Add")); await sleep(1000);
   check(/Produce/.test(view()) && /bananas/.test(view()), "adding 'bananas' files it under Produce");
   // weekly regulars: add one, it lands on the list tagged weekly; remove it again
-  const regs = $("#view details"); check(!!regs && /Weekly regulars/.test(regs.textContent), "list has a 'Weekly regulars' card");
+  const regs = [...w.document.querySelectorAll("#view details")].find(d => /Manage weekly regulars/.test(d.textContent)); check(!!regs, "list has a 'Manage weekly regulars' card");
   const rin = [...w.document.querySelectorAll("#view details input[type=text]")].pop(); rin.value = "Coke Zero";
   click([...w.document.querySelectorAll("#view details button")].find(x => x.textContent === "Add")); await sleep(1200);
-  check(/Coke Zero/.test(view()) && /weekly/.test(view()) && /Weekly regulars \(1\)/.test(view()), "a new regular goes on this week's list");
+  check(/Coke Zero/.test(view()) && /weekly/.test(view()) && /Manage weekly regulars \(1\)/.test(view()), "a new regular goes on this week's list");
   click([...w.document.querySelectorAll("#view details button")].find(x => /Stop buying weekly/.test(x.getAttribute("aria-label") || ""))); await sleep(1000);
-  check(/Weekly regulars \(0\)/.test(view()), "a regular can be removed");
+  check(/Manage weekly regulars \(0\)/.test(view()), "a regular can be removed");
   // photo button: the AI names things, the user ticks, then they land on the list
   check(!!$("label.photo-btn") && !!$("#listcam"), "list has a photo button next to Add");
   const realFetch = w.fetch;

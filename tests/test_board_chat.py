@@ -216,3 +216,15 @@ def test_add_screen_chat_sees_and_fixes_what_the_photos_found(client, scripted):
     assert acts[0]["label"] == "Pasta sauce: amount 2 jars · 24 oz each" and acts[1]["changes"] == {"decision": "delete"}
     client.post(f"/v1/batches/{b['id']}/confirm", headers=H)
     assert chat.resolve_actions(conn, [{"type": "drop_pending", "id": sauce["id"]}]) == []     # already saved: nothing to fix
+
+
+def test_ask_ollie_on_the_add_screens_is_its_own_thread(client):
+    client.post("/v1/chat", json={"text": "what's for dinner?"}, headers=H)
+    client.post("/v1/chat", json={"text": "the sauce is 2 jars", "context": "add"}, headers=H)
+    main = [m["text"] for m in client.get("/v1/chat", headers=H).json()["messages"] if m["role"] == "user"]
+    add = [m["text"] for m in client.get("/v1/chat?thread=add", headers=H).json()["messages"] if m["role"] == "user"]
+    assert main == ["what's for dinner?"] and add == ["the sauce is 2 jars"]
+    assert client.delete("/v1/chat?thread=add", headers=H).json()["removed"] >= 1        # clearing one leaves the other
+    assert client.get("/v1/chat?thread=add", headers=H).json()["messages"] == []
+    assert len(client.get("/v1/chat", headers=H).json()["messages"]) >= 1
+    assert client.delete("/v1/chat", headers=H).json()["removed"] >= 1

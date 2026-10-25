@@ -1071,19 +1071,28 @@ def shop_finish(conn, pantry: list[dict]) -> dict:
 
 # ---------------------------------------------------------------- chat
 
-def chat_list(conn, *, limit: int = 60) -> list[dict]:
-    rows = [dict(r) for r in conn.execute("SELECT * FROM chat_messages ORDER BY id DESC LIMIT ?", (limit,))][::-1]
+CHAT_THREADS = ("main", "add")           # the Ollie tab, and the small chat on the Add screens (kept apart)
+
+
+def _thread(v) -> str:
+    return v if v in CHAT_THREADS else "main"
+
+
+def chat_list(conn, *, limit: int = 60, thread: str = "main") -> list[dict]:
+    rows = [dict(r) for r in conn.execute("SELECT * FROM chat_messages WHERE thread=? ORDER BY id DESC LIMIT ?",
+                                          (_thread(thread), limit))][::-1]
     for r in rows:
         r["actions"] = json.loads(r["actions"]) if r["actions"] else []
     return rows
 
 
-def chat_add(conn, *, role: str, text: str, author: str | None = None, actions: list[dict] | None = None) -> dict:
+def chat_add(conn, *, role: str, text: str, author: str | None = None, actions: list[dict] | None = None,
+             thread: str = "main") -> dict:
     text = (text or "").strip()[:4000]
     if not text:
         raise PantryError("write a message")
-    cur = conn.execute("INSERT INTO chat_messages(role,author,text,actions,created_at) VALUES(?,?,?,?,?)",
-                       (role, _author(author), text, json.dumps(actions) if actions else None, now()))
+    cur = conn.execute("INSERT INTO chat_messages(role,author,text,actions,created_at,thread) VALUES(?,?,?,?,?,?)",
+                       (role, _author(author), text, json.dumps(actions) if actions else None, now(), _thread(thread)))
     r = dict(conn.execute("SELECT * FROM chat_messages WHERE id=?", (cur.lastrowid,)).fetchone())
     r["actions"] = actions or []
     return r
@@ -1097,8 +1106,8 @@ def chat_delete(conn, message_id: int) -> bool:
     return conn.execute("DELETE FROM chat_messages WHERE id=?", (message_id,)).rowcount > 0
 
 
-def chat_clear(conn) -> int:
-    return conn.execute("DELETE FROM chat_messages").rowcount
+def chat_clear(conn, thread: str = "main") -> int:
+    return conn.execute("DELETE FROM chat_messages WHERE thread=?", (_thread(thread),)).rowcount
 
 
 # --------------------------------------------------------------- usage

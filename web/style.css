@@ -267,3 +267,11 @@ a.store-link:active { opacity: .6; }
 /* Chat: older talk folded away */
 details.earlier { margin: 8px 0; }
 details.earlier > summary { cursor: pointer; color: var(--muted); font-size: .9rem; }
+
+/* Manage weekly regulars: a plain list, remove button on the right, the day under its own label */
+.regulars { border-top: 1px solid var(--line); }
+.reg-row { display: flex; align-items: center; gap: 12px; min-height: 52px; border-bottom: 1px solid var(--line); }
+.reg-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.reg-x { flex: none; width: 44px; min-width: 44px; height: 40px; min-height: 40px; padding: 0; border-radius: 999px; font-size: 1rem; font-weight: 700;
+  color: var(--bad); border: 1px solid var(--bad); background: none; }
+.field-label { display: block; margin: 14px 0 6px; color: var(--muted); font-size: .9rem; }
