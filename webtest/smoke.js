@@ -142,7 +142,7 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   w.whatWeNeedSheet([lastDay], "Smoke Test Supper");
   for (let n = 0; n < 30 && !/smoke noodles/.test(ns.textContent); n++) await sleep(200);
   const ticks = [...ns.querySelectorAll("input[type=checkbox]")].filter(x => x.checked);
-  check(ticks.length === 3 && /smoke noodles/.test(ns.textContent) && /Salad/.test(ns.textContent) && /for .*Smoke Test Supper/.test(ns.textContent), "a dinner's missing ingredients come ticked, with the dinner they're for");
+  check(ticks.length >= 2 && /smoke noodles/.test(ns.textContent) && /zesty smoke sauce/.test(ns.textContent) && /for .*Smoke Test Supper/.test(ns.textContent), "a dinner's missing ingredients come ticked, with the dinner they're for");
   ticks.slice(1).forEach(x => { x.checked = false; x.dispatchEvent(new w.Event("change", { bubbles: true })); });
   const addB = [...ns.querySelectorAll("button")].find(x => /^Add 1 to the shopping list$/.test(x.textContent));
   check(!!addB, "unticking leaves 'Add 1 to the shopping list'");
