@@ -601,9 +601,9 @@ function weekCard(W, days) {
   // Some nights planned by hand, some empty: one tap fills only the empty ones.
   const gaps = W.days.filter(d => !d.plan).map(d => d.day);
   return h("div", { class: "card" },
-    h("div", { class: "row" }, h("div", { class: "grow loc-title" }, "This week"),
-      planned && gaps.length && !state.planBusy ? h("button", { class: "plan-gaps", onclick: () => go(gaps, `Planned ${gaps.length} night${gaps.length > 1 ? "s" : ""}. Tap a day to change it.`) },
-        sparkIcon(), gaps.length === 1 ? "Plan the empty day" : `Plan ${gaps.length} empty days`) : null),
+    h("div", { class: "row" }, h("div", { class: "grow loc-title" }, "This week")),
+    planned && gaps.length && !state.planBusy ? h("button", { class: "plan-gaps", onclick: () => go(gaps, `Planned ${gaps.length} night${gaps.length > 1 ? "s" : ""}. Tap a day to change it.`) },
+      sparkIcon(), gaps.length === 1 ? "Plan the empty day" : `Plan the ${gaps.length} empty days`) : null,
     W.use_up && W.use_up.length ? h("div", { class: "chips use-up" }, h("span", { class: "sub" }, "Using up:"),
       W.use_up.map(u => h("span", { class: "chip static" }, u.name, h("button", { class: "x", "aria-label": "Done using up " + u.name, onclick: async () => {
         try { await api("/kitchen/use-up?name=" + encodeURIComponent(u.name), { method: "DELETE" }); renderDinner(); } catch (e) { toast(e.message); } } }, "✕")))) : null,

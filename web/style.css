@@ -309,8 +309,9 @@ nav#tabs button[hidden] { display: none; }
 .chips.use-up { align-items: center; margin: 6px 0 2px; }
 .chips.use-up .sub { margin-right: 2px; }
 
-/* "Plan N empty days" in the This week header: compact, filled, easy to spot. */
-.plan-gaps { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 6px 14px; border-radius: 999px; border: 0;
-  background: var(--accent); color: var(--accent-ink); font-weight: 600; font-size: .92rem; white-space: nowrap; }
-.plan-gaps .spark-icon { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+/* "Plan the N empty days": its own row under the This week title, full width, soft accent so it stands out without shouting. */
+.plan-gaps { display: flex; width: 100%; align-items: center; justify-content: center; gap: 8px; min-height: 46px; margin: 10px 0 4px;
+  padding: 8px 14px; border-radius: 14px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent);
+  font-weight: 600; font-size: .98rem; }
+.plan-gaps .spark-icon { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
 button.linkish.replan { display: block; margin: 12px auto 0; font-size: .9rem; color: var(--muted); }
