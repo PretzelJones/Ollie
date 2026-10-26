@@ -1043,9 +1043,10 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @app.delete("/v1/chat/{message_id}", dependencies=api)
     @synced
     def chat_delete(message_id: int, c=Depends(conn_dep)):
-        if not core.chat_delete(c, message_id):
+        removed = core.chat_delete(c, message_id)
+        if not removed:
             raise HTTPException(404, "no such message")
-        return {"ok": True}
+        return {"ok": True, "removed": removed}
 
     @app.post("/v1/chat/{message_id}/resolve", dependencies=api)
     @synced
@@ -1074,7 +1075,8 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
         with lock:
             core.log_usage(conn, feature="chat", model=usage["model"], input_tokens=usage["input_tokens"],
                            output_tokens=usage["output_tokens"], est_cost=0.0)
-            reply = core.chat_add(conn, role="assistant", text=text or "…", actions=chatmod.resolve_actions(conn, raw), thread=thread)
+            reply = core.chat_add(conn, role="assistant", text=text or "…", actions=chatmod.resolve_actions(conn, raw), thread=thread,
+                                 reply_to=mine["id"])
         return {"message": mine, "reply": reply, "error": None}
 
     # --------------------------------------------------------- batches

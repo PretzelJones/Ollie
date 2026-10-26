@@ -1128,7 +1128,7 @@ async function refreshBoardBadge() { try { setBoardBadge((await api("/board")).o
 
 /* ----------------------------------------------------------------- chat */
 const assistant = { name: "Ollie" };                  // the AI's name (server setting MEALS_ASSISTANT_NAME)
-const chat = { messages: null, waiting: false, error: null, done: new Map(), selected: null };   // selected: message showing Delete   // done: message id -> action indexes already run
+const chat = { messages: null, waiting: false, error: null, done: new Map(), selected: null, held: false };   // selected: message showing Clear   // done: message id -> action indexes already run
 
 async function runAction(m, n) {
   const a = m.actions[n];
@@ -1190,23 +1190,48 @@ function chatRedraw(reload = false) {
 }
 
 async function deleteMessage(m) {
-  if (!confirm("Delete this message for everyone?")) return;
+  if (!confirm(m.role === "user" ? `Clear this message and ${assistant.name}'s answer to it for everyone?` : "Clear this message for everyone?")) return;
   try { await api(`/chat/${m.id}`, { method: "DELETE" }); chat.selected = null; renderChat(); } catch (e) { toast(e.message); }
+}
+
+/* Press and hold a message to pick it (Clear / Copy show under it); a tap puts it back. */
+const HOLD_MS = 500;
+function holdToPick(m) {
+  let timer = null, x = 0, y = 0;
+  const stop = () => { clearTimeout(timer); timer = null; };
+  return {
+    onpointerdown: ev => {
+      chat.held = false;
+      if (ev.target.closest("button") || m.id < 0) return;
+      x = ev.clientX; y = ev.clientY; stop();
+      timer = setTimeout(() => { timer = null; chat.held = true; navigator.vibrate?.(15); chat.selected = m.id;
+        chat.draft = $("#view textarea")?.value || ""; renderChat(false); }, HOLD_MS);       // keep anything half-typed
+    },
+    onpointermove: ev => { if (timer && Math.hypot(ev.clientX - x, ev.clientY - y) > 10) stop(); },     // scrolling, not holding
+    onpointerup: stop, onpointercancel: stop,
+    oncontextmenu: ev => ev.preventDefault(),
+    onclick: ev => {
+      if (chat.held) { chat.held = false; return; }                  // the click that ends a hold
+      if (chat.selected === m.id && !ev.target.closest("button")) { chat.selected = null; chat.draft = $("#view textarea")?.value || ""; renderChat(false); }
+    },
+  };
 }
 
 function bubble(m, mini = false) {
   const mine = m.role === "user";
   const done = chat.done.get(m.id) || new Set();
   const picked = !mini && chat.selected === m.id;
-  const pick = ev => { if (mini || ev.target.closest("button") || m.id < 0) return; chat.selected = picked ? null : m.id;
-    chat.draft = $("#view textarea")?.value || ""; renderChat(false); };             // keep anything half-typed
-  return h("div", { class: "msgwrap " + (mine ? "me" : "ai") }, h("div", { class: "msg " + (mine ? "me" : "ai") + (picked ? " picked" : ""), onclick: pick },
+  return h("div", { class: "msgwrap " + (mine ? "me" : "ai") }, h("div", { class: "msg " + (mine ? "me" : "ai") + (picked ? " picked" : ""), ...(mini ? {} : holdToPick(m)) },
     h("div", { class: "who" }, mine ? (m.author || "Someone") : assistant.name, " · ", when(m.created_at)),
     h("div", { class: "text" }, m.text),
     !mine && m.actions.length ? h("div", { class: "acts" },
       m.actions.map((a, n) => h("button", { class: done.has(n) ? "" : "primary", disabled: done.has(n), onclick: () => runAction(m, n) }, (done.has(n) ? "✓ " : "") + a.label)),
       h("button", { onclick: () => resolveActions(m) }, done.size ? "That's all" : "No thanks")) : null),
-    picked ? h("button", { class: "danger msgdel", onclick: () => deleteMessage(m) }, "Delete") : null);
+    picked ? h("div", { class: "row msgmenu" },
+      h("button", { class: "danger msgdel", onclick: () => deleteMessage(m) }, mine ? `Clear (and ${assistant.name}'s answer)` : "Clear"),
+      h("button", { class: "msgdel", onclick: async () => {
+        try { await navigator.clipboard.writeText(m.text); toast("Copied"); } catch { toast("Couldn't copy"); }
+        chat.selected = null; renderChat(false); } }, "Copy")) : null);
 }
 
 async function sendChat(text, context = null) {
@@ -1286,11 +1311,11 @@ async function renderChat(reload = true) {
         try { await api("/chat", { method: "DELETE" }); chat.messages = []; renderChat(); } catch (e) { toast(e.message); } } }, "Clear") : null),
     whoChip(() => renderChat(false)),
     h("div", { class: "chatscroll" },
-      earlier.length ? h("details", { class: "earlier" }, h("summary", {}, `Earlier (${earlier.length})`), h("div", { class: "chatlog" }, earlier.map(bubble))) : null,
-      recent.length ? h("p", { class: "muted", style: "font-size:.85rem;margin:0" }, "Tap a message to delete it.")
+      earlier.length ? h("details", { class: "earlier" }, h("summary", {}, `Earlier (${earlier.length})`), h("div", { class: "chatlog" }, earlier.map(m => bubble(m)))) : null,
+      recent.length ? h("p", { class: "muted", style: "font-size:.85rem;margin:0" }, "Press and hold a message to clear it.")
         : h("div", {}, h("p", { class: "muted", style: "margin-bottom:4px" }, (state.pantry ? "Ask about food, the pantry or the list." : "Ask about dinner, the plan or the list.") + " Tap the keyboard's mic to talk instead."),
             h("div", { class: "chips" }, ideas.map(t => h("button", { class: "chip small", onclick: () => sendChat(t) }, t)))),
-      h("div", { class: "chatlog" }, recent.map(bubble),
+      h("div", { class: "chatlog" }, recent.map(m => bubble(m)),
         chat.waiting ? h("div", { class: "msg ai" }, h("span", { class: "spinner" }), "Thinking…") : null,
         chat.error ? h("p", { class: "muted" }, chat.error) : null)),
     h("div", { class: "composer" }, box, h("button", { class: "primary", disabled: chat.waiting, onclick: go }, "Send")));

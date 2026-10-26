@@ -307,10 +307,21 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   check((await api("/board")).open.some(i => i.text === "milk") && !w.document.querySelector("#view .acts"), "tapping it adds milk to the board and the buttons go away");
   const msgCount = w.document.querySelectorAll("#view .msg").length;
   click(w.document.querySelector("#view .msg.me")); await sleep(300);
-  const del = w.document.querySelector("#view button.msgdel");
-  check(!!del, "tapping a message shows Delete");
+  check(!w.document.querySelector("#view button.msgdel"), "a quick tap on a message does nothing");
+  const hold = el => el.dispatchEvent(new w.MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 50 }));
+  hold([...w.document.querySelectorAll("#view .chatlog .msg")].pop()); await sleep(700);         // not just the first one
+  const own = w.document.querySelector("#view button.msgdel.danger");
+  check(own && own.textContent === "Clear" && w.document.querySelector("#view .msg.picked") === [...w.document.querySelectorAll("#view .chatlog .msg")].pop(),
+    "holding Ollie's last message offers just Clear");
+  const tapEl = el => { for (const t of ["pointerdown", "pointerup", "click"]) el.dispatchEvent(new w.MouseEvent(t, { bubbles: true, clientX: 50, clientY: 50 })); };
+  tapEl(w.document.querySelector("#view .msg.picked")); await sleep(700);
+  check(!w.document.querySelector("#view .msgmenu"), "a tap puts it back");
+  w.document.querySelector("#view .msg.me").dispatchEvent(new w.MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 50 })); await sleep(700);
+  const del = w.document.querySelector("#view button.msgdel.danger");
+  check(del && /Clear \(and Ollie's answer\)/.test(del.textContent) && /Copy/.test(view()), "press and hold shows Clear (and Ollie's answer) and Copy");
   click(del); await sleep(1000);
-  check(w.document.querySelectorAll("#view .msg").length === msgCount - 1 && !/we're out of milk/.test(view()), "Delete removes just that message");
+  check(w.document.querySelectorAll("#view .msg").length === msgCount - 2 && !/we're out of milk/.test(view()) && !/put that on the board/.test(view()),
+    "Clear removes the message and Ollie's answer to it");
 
   tab("list"); await sleep(1000);
   const listText = view();

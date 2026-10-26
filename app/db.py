@@ -268,6 +268,8 @@ def _migrate(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute("PRAGMA table_info(chat_messages)")}
     if "thread" not in cols:
         conn.execute("ALTER TABLE chat_messages ADD COLUMN thread TEXT NOT NULL DEFAULT 'main'")    # 'add' = Ask Ollie on the Add screens
+    if "reply_to" not in {r[1] for r in conn.execute("PRAGMA table_info(chat_messages)")}:
+        conn.execute("ALTER TABLE chat_messages ADD COLUMN reply_to INTEGER")     # Ollie's answer: the message it answers
     cols = {r[1] for r in conn.execute("PRAGMA table_info(ad_items)")}
     if "url" not in cols:
         conn.execute("ALTER TABLE ad_items ADD COLUMN url TEXT")                 # the product's own page, when the ad has one

@@ -1087,12 +1087,12 @@ def chat_list(conn, *, limit: int = 60, thread: str = "main") -> list[dict]:
 
 
 def chat_add(conn, *, role: str, text: str, author: str | None = None, actions: list[dict] | None = None,
-             thread: str = "main") -> dict:
+             thread: str = "main", reply_to: int | None = None) -> dict:
     text = (text or "").strip()[:4000]
     if not text:
         raise PantryError("write a message")
-    cur = conn.execute("INSERT INTO chat_messages(role,author,text,actions,created_at,thread) VALUES(?,?,?,?,?,?)",
-                       (role, _author(author), text, json.dumps(actions) if actions else None, now(), _thread(thread)))
+    cur = conn.execute("INSERT INTO chat_messages(role,author,text,actions,created_at,thread,reply_to) VALUES(?,?,?,?,?,?,?)",
+                       (role, _author(author), text, json.dumps(actions) if actions else None, now(), _thread(thread), reply_to))
     r = dict(conn.execute("SELECT * FROM chat_messages WHERE id=?", (cur.lastrowid,)).fetchone())
     r["actions"] = actions or []
     return r
@@ -1102,8 +1102,21 @@ def chat_resolve(conn, message_id: int) -> bool:
     return conn.execute("UPDATE chat_messages SET actions=NULL WHERE id=?", (message_id,)).rowcount > 0
 
 
-def chat_delete(conn, message_id: int) -> bool:
-    return conn.execute("DELETE FROM chat_messages WHERE id=?", (message_id,)).rowcount > 0
+def chat_delete(conn, message_id: int) -> list[int]:
+    """Remove a message. Someone's message takes Ollie's answer to it along (older answers, saved before replies were
+    linked, are the Ollie messages right after it). Returns the ids removed; empty if there was no such message."""
+    m = conn.execute("SELECT id, role, thread FROM chat_messages WHERE id=?", (message_id,)).fetchone()
+    if m is None:
+        return []
+    ids = [m["id"]]
+    if m["role"] == "user":
+        ids += [r[0] for r in conn.execute("SELECT id FROM chat_messages WHERE reply_to=?", (m["id"],))]
+        for r in conn.execute("SELECT id, role, reply_to FROM chat_messages WHERE thread=? AND id>? ORDER BY id", (m["thread"], m["id"])):
+            if r["role"] != "assistant" or r["reply_to"] is not None:
+                break
+            ids.append(r["id"])
+    conn.executemany("DELETE FROM chat_messages WHERE id=?", [(i,) for i in ids])
+    return sorted(set(ids))
 
 
 def chat_clear(conn, thread: str = "main") -> int:

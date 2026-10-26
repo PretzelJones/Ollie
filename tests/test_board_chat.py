@@ -77,10 +77,13 @@ def test_chat_api_saves_both_sides(settings):
         assert c.get("/v1/chat", headers=H).json()["messages"][1]["actions"] == []
         c.post("/v1/chat", json={"text": "and milk"}, headers=H)
         assert "Sean: we're out of eggs" in fake.prompts[-1]                # earlier turns go along
-        assert c.delete(f"/v1/chat/{r['message']['id']}", headers=H).json() == {"ok": True}       # one message
+        gone = c.delete(f"/v1/chat/{r['message']['id']}", headers=H).json()       # one message, and Ollie's answer to it
+        assert gone == {"ok": True, "removed": [r["message"]["id"], r["reply"]["id"]]}
         assert c.delete(f"/v1/chat/{r['message']['id']}", headers=H).status_code == 404
-        assert "we're out of eggs" not in [m["text"] for m in c.get("/v1/chat", headers=H).json()["messages"]]
-        assert c.delete("/v1/chat", headers=H).json()["removed"] == 3
+        assert [m["text"] for m in c.get("/v1/chat", headers=H).json()["messages"]] == ["and milk", "Add eggs?"]
+        last = c.get("/v1/chat", headers=H).json()["messages"][-1]
+        assert c.delete(f"/v1/chat/{last['id']}", headers=H).json()["removed"] == [last["id"]]          # Ollie's alone
+        assert c.delete("/v1/chat", headers=H).json()["removed"] == 1
 
 
 def test_chat_api_when_ai_fails(settings):
@@ -242,3 +245,14 @@ def test_chat_sees_and_changes_sides(conn):
     assert [a["type"] for a in acts] == ["side_add", "side_remove"] and acts[0]["have"] is True
     plan.add_side(conn, d1, "Garlic bread", have=True)
     assert "Tacos with Salad and Garlic bread" in chat.build_prompt(conn, [], "hi", "Sean")
+
+
+def test_clearing_an_older_message_takes_the_answers_right_after_it(conn):
+    a = core.chat_add(conn, role="user", text="what's for dinner?", author="Sean")
+    b = core.chat_add(conn, role="assistant", text="Tacos.")
+    c2 = core.chat_add(conn, role="assistant", text="Or soup.")
+    d = core.chat_add(conn, role="user", text="thanks", author="Sean")
+    e = core.chat_add(conn, role="assistant", text="Anytime.", reply_to=d["id"])
+    assert core.chat_delete(conn, a["id"]) == [a["id"], b["id"], c2["id"]]
+    assert [m["text"] for m in core.chat_list(conn)] == ["thanks", "Anytime."]
+    assert core.chat_delete(conn, d["id"]) == [d["id"], e["id"]] and core.chat_delete(conn, 999) == []

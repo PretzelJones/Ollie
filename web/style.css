@@ -341,3 +341,6 @@ body[data-view="chat"] main > * { flex-shrink: 0; }
 body[data-view="chat"] main > .chatscroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch; margin: 0 -16px; padding: 0 16px; border-top: 1px solid var(--line); }
 body[data-view="chat"] .composer { position: static; padding: 8px 0 10px; }
+/* press and hold a message: no text selection or iOS callout getting in the way */
+.chatscroll .msg { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.msgmenu { gap: 8px; }
