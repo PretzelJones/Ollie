@@ -94,3 +94,27 @@ def test_the_ai_is_told_what_not_to_pick(conn):
     plan.generate(conn, WEEK, [day], planner=a, avoid=["Tacos"])
     assert "DON'T PICK (they just asked for something different): lasagna, tacos" in a.prompts[0]
     assert plan._row(conn, day)["title"] not in ("Lasagna", "Tacos")
+
+
+def test_suggest_shows_an_idea_without_saving_it(conn):
+    day = WEEK[3]
+    plan.set_day(conn, day, meal_id=core.find_family_meal(conn, "Lasagna")["id"])
+    seen = ["Lasagna"]
+    for _ in range(3):
+        s = plan.suggest(conn, WEEK, day, avoid=seen)["suggestion"]
+        assert s and s["title"] not in seen and s["meal_id"] and "style" in s
+        assert plan._row(conn, day)["title"] == "Lasagna"                     # nothing changes until "Use it"
+        seen.append(s["title"])
+    assert plan.suggest(conn, WEEK, WEEK[6])["suggestion"]["kind"] == "takeout"      # Friday: a pizza place
+
+
+def test_suggest_api_and_using_the_idea(client):
+    from tests.conftest import H
+    days = [f"2026-11-{n:02d}" for n in range(2, 9)]
+    for n in ("Tacos", "Roast", "Lasagna"):
+        client.post("/v1/meals", json={"name": n, "kind": "home", "ingredients": []}, headers=H)
+    r = client.post(f"/v1/plan/{days[1]}/suggest", json={"days": days, "avoid": []}, headers=H).json()
+    s = r["suggestion"]
+    assert s and client.get(f"/v1/plan?days={days[1]}", headers=H).json()["days"][0]["plan"] is None
+    v = client.put(f"/v1/plan/{days[1]}", json={"meal_id": s["meal_id"], "why": s["why"]}, headers=H).json()
+    assert v["plan"]["title"] == s["title"] and v["plan"]["why"] == s["why"]

@@ -278,7 +278,7 @@ SIDE_WORDS = ("broccoli", "green beans", "corn", "peas", "carrots", "edamame", "
               "shells and cheese", "stuffing mix", "garlic bread", "dinner rolls", "rolls", "biscuits", "applesauce",
               "pasta salad kit")
 FRUIT_WORDS = ("blueberries", "strawberries", "bananas", "apples", "grapes", "oranges", "pineapple", "melon", "fruit", "applesauce")
-SIDE_FALLBACK = ("Salad", "Green beans", "Corn")      # when the pantry has nothing that fits: these go on "What we need"
+SIDE_FALLBACK = ("Salad", "Green beans", "Corn", "Broccoli", "Peas", "Carrots")   # nothing we have fits: these go on "What we need"
 
 
 def _sides(row: dict | None) -> list[dict]:
@@ -345,8 +345,8 @@ def suggest_side(conn, day: str, exclude: set[str] | None = None) -> dict | None
         return {"name": min(cands)[2], "auto": True}
     if breakfast:
         return None
-    pick = next((n for n in SIDE_FALLBACK if n.lower() not in nearby | exclude
-                 and not any(core.ingredient_matches(l, n) for l in lines)), None)
+    ok = [n for n in SIDE_FALLBACK if n.lower() not in exclude and not any(core.ingredient_matches(l, n) for l in lines)]
+    pick = next((n for n in ok if n.lower() not in nearby), ok[0] if ok else None)     # a repeat beats no side at all
     return {"name": pick, "auto": True} if pick else None
 
 
@@ -1146,23 +1146,27 @@ def fallback_picks(todo: list[str], keep: dict[str, str], cands: list[dict], rec
     return picks
 
 
-def generate(conn, days: list[str], todo: list[str], planner=None, avoid: list[str] | None = None) -> dict:
-    """(Re)plan the days in `todo` (all within the week `days`). Fixed nights (Friday pizza) are filled without the AI.
-    A night being replanned never gets its own meal back, nor anything in `avoid` (ideas already turned down for it).
-    Returns the week plus a note when the AI couldn't help and plain code picked instead."""
+def choose(conn, days: list[str], todo: list[str], planner=None, avoid: list[str] | None = None) -> tuple[dict[str, dict], str | None]:
+    """Pick dinners for the days in `todo` (all within the week `days`) without saving anything. Fixed nights (Friday
+    pizza) rotate their places without the AI. A night being replanned never gets its own meal back, nor anything in
+    `avoid` (ideas already turned down for it). ({day: {title, meal_id, kind, why}}, note when the AI couldn't help)."""
     days = [_day(d) for d in days]
     todo = [_day(d) for d in todo]
     fixed = fixed_days(conn)
     keep = {d: r["title"] for d in days if d not in todo and (r := _row(conn, d))}
     avoid_set = {a.strip().lower() for a in avoid or [] if a and a.strip()}
     avoid_set |= {r["title"].lower() for d in todo if (r := _row(conn, d)) and r["kind"] != "takeout"}
+    taken = taken_styles(conn, days, set(todo))
+    out: dict[str, dict] = {}
     ai_days = []
     for d in todo:
         f = fixed.get(str(date.fromisoformat(d).weekday()))
         if f:
-            title = _fixed_pick(conn, f["options"]) if f.get("options") else f["title"]
-            set_day(conn, d, title=title, kind=f.get("kind", "takeout"), why=f["title"])
+            opts = [o for o in f.get("options") or [] if o.lower() not in avoid_set] or f.get("options")
+            title = _fixed_pick(conn, opts) if opts else f["title"]
+            out[d] = {"title": title, "meal_id": None, "kind": f.get("kind", "takeout"), "why": f["title"]}
             keep[d] = title
+            taken[d] = meal_style(title, why=f["title"])
         else:
             ai_days.append(d)
     note = None
@@ -1170,7 +1174,6 @@ def generate(conn, days: list[str], todo: list[str], planner=None, avoid: list[s
         cands = candidates(conn)
         by_name = {c["name"].lower(): c for c in cands}
         picks: dict[str, dict] = {}
-        taken = taken_styles(conn, days, set(ai_days))
         if planner is not None:
             try:
                 raw = planner.ask(build_prompt(conn, ai_days, keep, cands, taken, avoid_set))
@@ -1191,10 +1194,35 @@ def generate(conn, days: list[str], todo: list[str], planner=None, avoid: list[s
             recent_week = {r["name"].lower() for r in core.recent_cooked(conn, 7)}
             picks.update(fallback_picks(left, {**keep, **{d: p["meal"] for d, p in picks.items()}}, cands, recent, recent_week=recent_week,
                                         taken=taken, avoid=avoid_set))
-        for d in ai_days:
-            if d in picks:
-                set_day(conn, d, meal_id=by_name[picks[d]["meal"].lower()]["id"], why=picks[d]["why"])
-    return {**week(conn, days), "note": note}
+        for d, p in picks.items():
+            c = by_name[p["meal"].lower()]
+            out[d] = {"title": c["name"], "meal_id": c["id"], "kind": "meal", "why": p["why"]}
+    return out, note
+
+
+def generate(conn, days: list[str], todo: list[str], planner=None, avoid: list[str] | None = None) -> dict:
+    """(Re)plan the days in `todo` and save them. Returns the week plus a note when the AI couldn't help and plain code
+    picked instead."""
+    picks, note = choose(conn, days, todo, planner, avoid)
+    for d, p in sorted(picks.items()):
+        if p["meal_id"]:
+            set_day(conn, d, meal_id=p["meal_id"], why=p["why"])
+        else:
+            set_day(conn, d, title=p["title"], kind=p["kind"], why=p["why"])
+    return {**week(conn, [_day(d) for d in days]), "note": note}
+
+
+def suggest(conn, days: list[str], day: str, planner=None, avoid: list[str] | None = None) -> dict:
+    """One idea for one night, not saved: the day sheet shows it with "Use it" / "Pick another".
+    {"suggestion": {title, meal_id, kind, why, style, effort, likes} | None, "note"}"""
+    day = _day(day)
+    picks, note = choose(conn, days if day in days else days + [day], [day], planner, avoid)
+    p = picks.get(day)
+    if p:
+        m = core.get_family_meal(conn, p["meal_id"]) if p["meal_id"] else None
+        p = {**p, "style": meal_style(p["title"], m["kind"] if m else None, (m or {}).get("ingredients", []), p["why"]),
+             "effort": m["effort"] if m else None, "likes": m["likes"] if m else None}
+    return {"suggestion": p, "note": note}
 
 
 # ------------------------------------------------------------------ AI

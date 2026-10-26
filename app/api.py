@@ -146,6 +146,7 @@ class PlanDay(BaseModel):
     title: str | None = None
     kind: str | None = None
     note: str | None = None
+    why: str | None = None          # Ollie's reason, when an idea from "Let Ollie pick" is used
 
 
 class DayNote(BaseModel):
@@ -665,6 +666,12 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     def generate_plan(body: PlanAsk, c=Depends(conn_dep)):
         p = get_planner()
         return plan.generate(c, body.days[:14], (body.todo or body.days)[:14], planner=Unlocked(p) if p else None, avoid=body.avoid[:30])
+
+    @app.post("/v1/plan/{day}/suggest", dependencies=api)
+    @synced
+    def suggest_day(day: str, body: PlanAsk, c=Depends(conn_dep)):
+        p = get_planner()
+        return plan.suggest(c, body.days[:14], day, planner=Unlocked(p) if p else None, avoid=body.avoid[:30])
 
     @app.put("/v1/plan/{day}", dependencies=api)
     @synced

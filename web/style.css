@@ -329,3 +329,6 @@ button.linkish.replan { display: block; margin: 12px auto 0; font-size: .9rem; c
 .meal-picker .meal-list.picker { max-height: 46vh; }
 .typed-meal { margin: 8px 0 0; }
 button.linkish.danger-link { display: block; margin: 18px auto 4px; color: var(--bad); font-size: .95rem; }
+.ollie-card { margin: 6px 0 2px; border: 1px solid var(--accent); }
+.ollie-card .sugg-name { font-size: 1.25rem; }
+.ollie-card .row button { white-space: nowrap; padding-left: 10px; padding-right: 10px; }

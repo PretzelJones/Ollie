@@ -50,7 +50,9 @@ async function api(path, opts = {}) {
 }
 
 function toast(msg, ms = 2600) {
-  const t = $("#toast");
+  // An open sheet sits above the page (top layer), so the message goes inside it to be seen.
+  const t = toast.el = toast.el || $("#toast"), sheet = $("#sheet"), host = sheet && sheet.open ? sheet : document.body;
+  if (t.parentNode !== host) host.append(t);
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast.t);
   toast.t = setTimeout(() => { t.hidden = true; }, ms);
@@ -770,19 +772,46 @@ async function daySheet(d, W, days, i, go) {
   const close = () => { sheet.close(); };
   const action = (label, sub, onclick, cls = "") => h("button", { class: "action-row " + cls, onclick },
     h("span", { class: "grow" }, label, sub ? h("span", { class: "sub wrap" }, sub) : null), h("span", { class: "chev", "aria-hidden": "true" }, "›"));
-  // Let Ollie pick: stays in this sheet, and asking again never brings back an idea already turned down for this night.
+  // Let Ollie pick: the idea shows right here with "Use it" / "Pick another"; nothing changes until "Use it". Asking
+  // again never brings back an idea already turned down for this night.
   state.tried = state.tried || {};
-  const ollieBtn = h("button", { class: "ollie-pick" + (p ? "" : " first"), onclick: async () => {
+  const ollieArea = h("div", { class: "ollie-area" });
+  const ollieBtn = h("button", { class: "ollie-pick" + (p ? "" : " first"), onclick: () => askOllie() },
+    sparkIcon(), p ? `Let ${assistant.name} pick another` : `Let ${assistant.name} pick`);
+  const showButton = () => fill(ollieArea, ollieBtn);
+  const askOllie = async () => {
     const tried = state.tried[d.day] = [...new Set([...(state.tried[d.day] || []), ...(p && p.kind !== "takeout" ? [p.title] : [])])];
-    ollieBtn.disabled = true; fill(ollieBtn, h("span", { class: "spinner" }), `${assistant.name} is picking…`);
-    try {
-      const r = await api("/plan/generate", { method: "POST", body: { days, todo: [d.day], avoid: tried }, timeout: 120000 });
-      const nd = r.days.find(x => x.day === d.day) || d;
-      if (r.note) toast(r.note, 5000); else if (nd.plan && (!p || nd.plan.title !== p.title)) toast(`${assistant.name} picked ${nd.plan.title}`);
-      else toast("Nothing else fits right now");
-      again(nd);
-    } catch (e) { toast(e.message); again(d); }
-  } }, sparkIcon(), p ? `Let ${assistant.name} pick another` : `Let ${assistant.name} pick`);
+    fill(ollieArea, h("div", { class: "card ollie-card" }, h("p", { class: "muted", style: "margin:0" }, h("span", { class: "spinner" }), `${assistant.name} is thinking…`)));
+    let r;
+    try { r = await api(`/plan/${d.day}/suggest`, { method: "POST", body: { days, avoid: tried }, timeout: 120000 }); }
+    catch (e) { toast(e.message); showButton(); return; }
+    const sg = r.suggestion;
+    if (!sg) {
+      fill(ollieArea, h("div", { class: "card ollie-card" }, h("p", { class: "muted", style: "margin:0 0 8px" }, "Nothing else fits right now."),
+        h("button", { style: "width:100%", onclick: () => { state.tried[d.day] = []; askOllie(); } }, "Start over")));
+      return;
+    }
+    const use = async () => {
+      const body = sg.meal_id ? { meal_id: sg.meal_id, why: sg.why || null } : { title: sg.title, kind: sg.kind, why: sg.why || null };
+      try {
+        const v = await api(`/plan/${d.day}`, { method: "PUT", body: { ...body, note: p?.note ?? null } });
+        toast(`${dayName(d.day, i)}: ${sg.title}`); await again(v); sheet.scrollTop = 0;
+      } catch (e) { toast(e.message); }
+    };
+    fill(ollieArea, h("div", { class: "card ollie-card" },
+      h("div", { class: "tag" }, `${assistant.name} suggests`),
+      h("div", { class: "sugg-name" }, sg.title),
+      [sg.style, sg.effort ? sg.effort[0].toUpperCase() + sg.effort.slice(1) : null, sg.likes != null ? "★ " + sg.likes : null].some(Boolean)
+        ? h("span", { class: "sub" }, [sg.style, sg.effort ? sg.effort[0].toUpperCase() + sg.effort.slice(1) : null, sg.likes != null ? "★ " + sg.likes : null].filter(Boolean).join(" · ")) : null,
+      sg.why ? h("p", { class: "sub wrap", style: "margin:6px 0 0" }, sg.why) : null,
+      r.note ? h("p", { class: "sub wrap", style: "margin:6px 0 0" }, r.note) : null,
+      h("div", { class: "row", style: "margin-top:12px" },
+        h("button", { class: "primary grow", onclick: use }, "Use it"),
+        h("button", { class: "grow", onclick: () => { tried.push(sg.title); askOllie(); } }, "Pick another")),
+      p ? h("button", { class: "linkish", style: "display:block;margin:12px auto 0", onclick: showButton }, `Keep ${p.title}`) : null));
+    try { ollieArea.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch { /* old browsers: it's still on screen */ }
+  };
+  showButton();
   const setMeal = async (body, name) => {
     try {
       const r = await api(`/plan/${d.day}`, { method: "PUT", body: { ...body, note: p?.note ?? null } });
@@ -796,7 +825,7 @@ async function daySheet(d, W, days, i, go) {
     h("button", { onclick: close }, "Done"));
   if (!p) {
     fill(sheet, head, h("p", { class: "sub wrap", style: "margin:2px 0 12px" }, "Nothing planned yet."),
-      ollieBtn,
+      ollieArea,
       h("div", { class: "sec-title", style: "margin-top:16px" }, "Or choose it yourself"),
       mealPicker(meals, setMeal));
   } else {
@@ -816,7 +845,7 @@ async function daySheet(d, W, days, i, go) {
         takeout ? null : sidesBlock(d, W, days, i, go),
         note),
       h("div", { class: "sec-title", style: "margin-top:16px" }, "Change it"),
-      ollieBtn,
+      ollieArea,
       action("Choose from our meals", "Or type your own", () => pickSheet(d, W, days, i, go, meals)),
       takeout ? null : action("Something easier", state.pantry ? "Easier meals we have everything for" : "Easier meals from our list", () => easierSheet(d, i, W, days, go)),
       !takeout && (d.have.length || d.missing.length) || (p.kind === "meal" && i === 0) ? h("div", { class: "sec-title", style: "margin-top:16px" }, "More") : null,
