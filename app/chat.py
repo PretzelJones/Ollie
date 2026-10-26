@@ -33,7 +33,7 @@ HOME_TZ = ZoneInfo("America/New_York")
 FORMAT = (
     'Reply as {"reply": str, "actions": [...]}. "actions" is usually empty. Propose an action only when the person asked for '
     "that change or it is the obvious next step, at most 6. When someone tells you a lasting fact about the family "
-    "(who won't eat what and what they have instead, a new meal they make), propose saving it. You can propose anything the "
+    "(who won't eat what and what they have instead, a new meal they make, how dinners should usually be planned), propose saving it. You can propose anything the "
     "family can do with the app's buttons. Use the [id N] numbers shown in the lists above; never make one up. Each action is one of:\n"
 )
 
@@ -85,7 +85,15 @@ REST_FORMAT = (
     "a family rule: when a meal's name contains keyword (one or two words, e.g. 'burger', 'chili', 'pizza'), that person "
     "has 'instead' (null if nothing decided). home_only=true if it only applies to home-cooked (not takeout). instead_items = "
     "main things to buy for the substitute\n"
-    '  {"type":"remove_rule","id":N}  drop a family rule'
+    '  {"type":"remove_rule","id":N}  drop a family rule\n'
+    '  {"type":"add_plan_rule","text":str,"days":["Monday".."Sunday"],"min_stars":1-5|null,"effort":["easy|medium|hard"],'
+    '"kinds":[kind],"not_kinds":[kind],"words":[str],"not_words":[str]}  a lasting rule for planning dinners (Sundays should '
+    "be a 4 or 5 star meal that's hard to make; no fish on school nights; tacos every Tuesday). text = the rule in the "
+    "family's words, short. Fill in only the fields that say what the rule asks: days it applies to (empty = every night), "
+    "lowest family stars, efforts allowed, kinds of dinner allowed or not (kinds: " + ", ".join(plan.STYLE_NAMES) + "), words the "
+    "meal's name must contain (one of) or must not contain. Leave a field out if the rule doesn't say it. Propose it whenever "
+    "they describe how dinners should usually be planned\n"
+    '  {"type":"remove_plan_rule","id":N}  drop a planning rule'
 )
 
 ADD_FORMAT = (
@@ -162,6 +170,8 @@ def build_prompt(conn, history: list[dict], text: str, author: str | None, name:
         "FAMILY: " + ("; ".join(p["name"] for p in plan.list_people(conn)) or "not recorded"),
         "FAMILY RULES: " + ("; ".join(f"{r['person']}: no {r['keyword']}{' (homemade)' if r['home_only'] else ''}"
                                       f"{' -> ' + r['swap_text'] if r['swap_text'] else ' (nothing decided)'} [id {r['id']}]" for r in rules) or "none"),
+        "PLANNING RULES (Ollie follows these whenever it plans): "
+        + ("; ".join(f"{r['text']} [id {r['id']}]" for r in plan.list_plan_rules(conn)) or "none"),
         "DINNER PLAN (next 7 days): " + "; ".join(day_line(d) for d in week),
         "COOKED RECENTLY: " + ("; ".join(f"{r['name']} ({r['cooked_at'][:10]})" for r in recent) or "nothing logged"),
     ]
@@ -386,6 +396,21 @@ def resolve_actions(conn, raw) -> list[dict]:
             if r:
                 out.append({"type": "rule_remove", "id": r["id"], "label": f"Drop the rule: {r['person']} skips {r['keyword']}",
                             "confirm": f"Drop the rule that {r['person']} skips {r['keyword']} meals?"})
+        elif kind == "add_plan_rule" and _text(a.get("text"), 160):
+            days = [core.WEEKDAYS.index(str(x).capitalize()) for x in a.get("days") or [] if str(x).capitalize() in core.WEEKDAYS] \
+                if isinstance(a.get("days"), list) else []
+            lst = lambda k: [x for x in a[k] if isinstance(x, str)] if isinstance(a.get(k), list) else []
+            r = {"text": _text(a["text"], 160), "days": sorted(set(days)), "min_stars": _int(a.get("min_stars")),
+                 "effort": [e for e in lst("effort") if e in core.EFFORTS], "kinds": [k for k in lst("kinds") if k in plan.STYLE_NAMES],
+                 "not_kinds": [k for k in lst("not_kinds") if k in plan.STYLE_NAMES], "words": lst("words")[:6], "not_words": lst("not_words")[:6]}
+            if r["min_stars"] not in (1, 2, 3, 4, 5):
+                r["min_stars"] = None
+            out.append({"type": "plan_rule_add", "rule": r, "label": f"Save rule: {r['text']}"})
+        elif kind == "remove_plan_rule":
+            r = next((r for r in plan.list_plan_rules(conn) if r["id"] == _int(a.get("id"))), None)
+            if r:
+                out.append({"type": "plan_rule_remove", "id": r["id"], "label": f"Drop the rule: {r['text']}",
+                            "confirm": f"Drop the rule “{r['text']}”?"})
         elif kind == "add_side" and d and _text(a.get("name"), 60):
             cur = plan.day_view(conn, d.isoformat())
             if cur["plan"] and cur["plan"]["kind"] != "takeout":

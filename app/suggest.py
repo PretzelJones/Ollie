@@ -64,6 +64,9 @@ def build_context(conn, mood: str, exclude: list[str]) -> str:
         texts = [p["text"] for p in prefs if p["kind"] == kind]
         if texts:
             lines.append(f"{label}: " + "; ".join(texts))
+    house = plan.list_plan_rules(conn)
+    if house:
+        lines.append("HOUSE RULES for planning (follow them when they apply to tonight): " + "; ".join(r["text"] for r in house))
     lines += [
         "",
         ("Rules: prefer the family's own meals, especially ones they can make from what is in the pantry. A new idea is fine only if it is simple "

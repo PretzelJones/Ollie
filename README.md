@@ -27,6 +27,7 @@ below are kept and come back with `python -m app.plan pantry on` (`pantry off` h
 
 Also built in:
 
+- **Planning rules.** Tell Ollie how dinners should go ("Sundays should be a 4 or 5 star meal that's hard to make") and tap Save rule. The planner and "Let Ollie pick" read every rule; days, stars, effort, kinds of dinner and name words are also checked in code, so a pick that breaks them is replaced. Listed under Meals & family → Planning rules.
 - **Family rules and preferences.** Likes, things to avoid, allergies and per-person rules. Allergies and avoid-foods are enforced in code as well as in the AI prompt.
 - **Made means used.** Marking a dinner made takes its ingredients out of the pantry and the shopping list, and Undo puts them back.
 - **Auto-mark at 8 PM.** A planned dinner that nobody touched is marked made in the evening.

@@ -235,6 +235,66 @@ def swaps_for(conn, title: str, kind: str) -> list[dict]:
     return out
 
 
+# ------------------------------------------------- planning rules ("Sundays: 4 or 5 stars, hard to make")
+# Told to Ollie in the chat and kept in app_settings. `text` is what the family said; the AI planner always reads it.
+# The fields beside it are what plain code can check, so a pick that breaks them is replaced (and a rule with none of
+# them is left to the AI). days: 0=Monday..6=Sunday, empty means every night.
+STYLE_NAMES = ("Italian", "Mexican", "Asian", "Cajun", "Burgers & sandwiches", "Soup & chili", "Breakfast")
+
+
+def _words(v, n=6) -> list[str]:
+    return [w for w in dict.fromkeys(" ".join(str(x).lower().split())[:30] for x in (v or []) if isinstance(x, str)) if w][:n]
+
+
+def list_plan_rules(conn) -> list[dict]:
+    return get_setting(conn, "plan_rules", [])
+
+
+def add_plan_rule(conn, *, text: str, days=(), min_stars: int | None = None, effort=(), kinds=(), not_kinds=(),
+                  words=(), not_words=()) -> dict:
+    text = " ".join((text or "").split())[:160]
+    if not text:
+        raise core.PantryError("say what the rule is")
+    rules = list_plan_rules(conn)
+    r = {"id": max((x["id"] for x in rules), default=0) + 1, "text": text,
+         "days": sorted({d for d in days or () if isinstance(d, int) and 0 <= d <= 6}),
+         "min_stars": min_stars if isinstance(min_stars, int) and 1 <= min_stars <= 5 else None,
+         "effort": [e for e in core.EFFORTS if e in (effort or ())],
+         "kinds": [k for k in STYLE_NAMES if k in (kinds or ())], "not_kinds": [k for k in STYLE_NAMES if k in (not_kinds or ())],
+         "words": _words(words), "not_words": _words(not_words), "created_at": core.now()}
+    set_setting(conn, "plan_rules", rules + [r])
+    return r
+
+
+def remove_plan_rule(conn, rule_id: int) -> bool:
+    rules = list_plan_rules(conn)
+    keep = [r for r in rules if r["id"] != rule_id]
+    set_setting(conn, "plan_rules", keep)
+    return len(keep) < len(rules)
+
+
+def checked(r: dict) -> bool:
+    """Does plain code hold the plan to this rule, or only the AI?"""
+    return any(r.get(k) for k in ("min_stars", "effort", "kinds", "not_kinds", "words", "not_words"))
+
+
+def rule_allows(r: dict, c: dict, day: str) -> bool:
+    """Can meal `c` (a candidate: name, likes, effort, style) go on `day` under rule `r`?"""
+    if r["days"] and date.fromisoformat(day).weekday() not in r["days"]:
+        return True
+    name = c["name"].lower()
+    return ((not r["min_stars"] or (c.get("likes") is not None and c["likes"] >= r["min_stars"]))
+            and (not r["effort"] or c.get("effort") in r["effort"])
+            and (not r["kinds"] or c.get("style") in r["kinds"])
+            and c.get("style") not in r["not_kinds"]
+            and (not r["words"] or any(w in name for w in r["words"]))
+            and not any(w in name for w in r["not_words"]))
+
+
+def follows_rules(rules: list[dict], c: dict, day: str) -> bool:
+    return all(rule_allows(r, c, day) for r in rules)
+
+
 # ---------------------------------------------------------------- days
 
 def _row(conn, day: str) -> dict | None:
@@ -1104,6 +1164,10 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict],
         lines += ["", "FAMILY NOTES (already handled; just don't stack these meals back to back):"]
         lines += [f"- {r['person']} doesn't eat {r['keyword']}{' (homemade)' if r['home_only'] else ''}"
                   + (f"; has {r['swap_text']} instead" if r["swap_text"] else "") for r in rules]
+    house = list_plan_rules(conn)
+    if house:
+        lines += ["", "HOUSE RULES (the family set these; follow them before everything below):"]
+        lines += [f"- {r['text']}" for r in house]
     lines += [
         "",
         ("Rules: strongly prefer meals the pantry mostly covers. " if pantry else "Rules: ")
@@ -1120,29 +1184,39 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict],
 
 def fallback_picks(todo: list[str], keep: dict[str, str], cands: list[dict], recent: set[str], rng=random,
                    recent_week: set[str] | None = None, taken: dict[str, str | None] | None = None,
-                   avoid: set[str] | None = None) -> dict[str, dict]:
+                   avoid: set[str] | None = None, rules: list[dict] | None = None) -> dict[str, dict]:
     """No AI: what we have plus how much the family likes it, no repeats in the week, skipping recent meals and the same
     kind of dinner close by when possible (`taken`: {day: kind} of the other nights). Favourites (4+ stars) may come back
-    after a week; meals the family doesn't like are picked last; `avoid` (just replaced) never."""
+    after a week; meals the family doesn't like are picked last; `avoid` (just replaced) never. The house `rules` come
+    first of all; when no meal fits them the pick is marked `broke` so the family hears about it."""
     used = {t.lower() for t in keep.values()} | {a.lower() for a in avoid or ()}
     taken = dict(taken or {})
+    rules = [r for r in rules or () if checked(r)]
     recent_week = recent if recent_week is None else recent_week
     pool = sorted(cands, key=lambda c: (-(c["coverage"] + _taste(c)), rng.random()))
     picks = {}
-    for d in todo:
+    ruled = lambda d: any(not r["days"] or date.fromisoformat(d).weekday() in r["days"] for r in rules)
+    for d in sorted(todo, key=lambda d: not ruled(d)):         # nights with a rule first, so others don't use up their meals
         def lately(c):
             return c["name"].lower() in (recent_week if _taste(c) > 0 else recent)
         tiers = (lambda c: not lately(c) and fits(d, c.get("style"), taken),           # best: fresh, and spaced out
                  lambda c: not lately(c) and fits(d, c.get("style"), taken, close=1, cap=None),
                  lambda c: fits(d, c.get("style"), taken, close=1, cap=None),
                  lambda c: True)
-        choice = next((c for ok in tiers for c in pool if c["name"].lower() not in used and ok(c)), None)
+        free = [c for c in pool if c["name"].lower() not in used]
+        ok_rules = [c for c in free if follows_rules(rules, c, d)]
+        choice = next((c for group in (ok_rules, free) for ok in tiers for c in group if ok(c)), None)
         if choice is None:
             break
         used.add(choice["name"].lower())
         taken[d] = choice.get("style")
+        mine = [r for r in rules if not r["days"] or date.fromisoformat(d).weekday() in r["days"]]
         picks[d] = {"meal": choice["name"], "why": "A family favorite." if _taste(choice) > 0
                     else "Uses what we have." if choice["coverage"] >= .5 else "A change of pace."}
+        if mine and choice in ok_rules:
+            picks[d]["why"] = f"Our rule: {mine[0]['text']}"[:200]
+        elif mine:
+            picks[d]["broke"] = mine[0]["text"]
     return picks
 
 
@@ -1173,6 +1247,7 @@ def choose(conn, days: list[str], todo: list[str], planner=None, avoid: list[str
     if ai_days:
         cands = candidates(conn)
         by_name = {c["name"].lower(): c for c in cands}
+        house = list_plan_rules(conn)
         picks: dict[str, dict] = {}
         if planner is not None:
             try:
@@ -1182,7 +1257,8 @@ def choose(conn, days: list[str], todo: list[str], planner=None, avoid: list[str
                 for p in raw:
                     d, name = str(p.get("date", "")), str(p.get("meal", "")).strip().lower()
                     if d in ai_days and d not in picks and name in by_name and name not in used \
-                            and fits(d, by_name[name]["style"], taken):        # too much of a kind: plain code picks instead
+                            and fits(d, by_name[name]["style"], taken) \
+                            and follows_rules(house, by_name[name], d):        # too much of a kind, or against a rule: plain code picks instead
                         picks[d] = {"meal": by_name[name]["name"], "why": str(p.get("why") or "")[:200]}
                         used.add(name)
                         taken[d] = by_name[name]["style"]
@@ -1193,7 +1269,10 @@ def choose(conn, days: list[str], todo: list[str], planner=None, avoid: list[str
             recent = {r["name"].lower() for r in core.recent_cooked(conn, 14)}
             recent_week = {r["name"].lower() for r in core.recent_cooked(conn, 7)}
             picks.update(fallback_picks(left, {**keep, **{d: p["meal"] for d, p in picks.items()}}, cands, recent, recent_week=recent_week,
-                                        taken=taken, avoid=avoid_set))
+                                        taken=taken, avoid=avoid_set, rules=house))
+        broke = sorted({p["broke"] for p in picks.values() if p.get("broke")})
+        if broke:
+            note = " ".join(f"No meal fits “{b}” yet, so Ollie picked the next best." for b in broke)
         for d, p in picks.items():
             c = by_name[p["meal"].lower()]
             out[d] = {"title": c["name"], "meal_id": c["id"], "kind": "meal", "why": p["why"]}

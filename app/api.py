@@ -121,6 +121,17 @@ class NewRule(BaseModel):
     home_only: bool = False
 
 
+class NewPlanRule(BaseModel):
+    text: str
+    days: list[int] = []
+    min_stars: int | None = None
+    effort: list[str] = []
+    kinds: list[str] = []
+    not_kinds: list[str] = []
+    words: list[str] = []
+    not_words: list[str] = []
+
+
 class NewSide(BaseModel):
     name: str
     have: bool = False
@@ -562,7 +573,7 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @app.get("/v1/family", dependencies=api)
     @synced
     def family(c=Depends(conn_dep)):
-        return {"people": plan.list_people(c), "rules": plan.list_rules(c)}
+        return {"people": plan.list_people(c), "rules": plan.list_rules(c), "plan_rules": plan.list_plan_rules(c)}
 
     @app.post("/v1/people", dependencies=api, status_code=201)
     @synced
@@ -586,6 +597,18 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @synced
     def delete_rule(rule_id: int, c=Depends(conn_dep)):
         if not plan.remove_rule(c, rule_id):
+            raise HTTPException(404, "no such rule")
+        return {"ok": True}
+
+    @app.post("/v1/plan-rules", dependencies=api, status_code=201)
+    @synced
+    def new_plan_rule(body: NewPlanRule, c=Depends(conn_dep)):
+        return plan.add_plan_rule(c, **body.model_dump())
+
+    @app.delete("/v1/plan-rules/{rule_id}", dependencies=api)
+    @synced
+    def delete_plan_rule(rule_id: int, c=Depends(conn_dep)):
+        if not plan.remove_plan_rule(c, rule_id):
             raise HTTPException(404, "no such rule")
         return {"ok": True}
 

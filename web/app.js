@@ -960,8 +960,30 @@ function mealSheet(m) {
   if (!sheet.open) sheet.showModal();
 }
 
+/* What a planning rule asks for, in a few words ("Sundays · 4+ stars · hard"), or that Ollie just keeps it in mind. */
+const WEEKDAY_NAMES = ["Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays"];
+function ruleSummary(r) {
+  const bits = [r.days.length ? r.days.map(d => WEEKDAY_NAMES[d]).join(", ") : "Every night",
+    r.min_stars ? `${r.min_stars}+ stars` : null, r.effort.length ? r.effort.join(" or ") : null,
+    r.kinds.length ? r.kinds.join(" or ") : null, r.not_kinds.length ? "no " + r.not_kinds.join(" or ") : null,
+    r.words.length ? r.words.join(" or ") : null, r.not_words.length ? "no " + r.not_words.join(" or ") : null];
+  const checked = r.min_stars || r.effort.length || r.kinds.length || r.not_kinds.length || r.words.length || r.not_words.length;
+  return checked ? bits.filter(Boolean).join(" · ") : `${bits[0]} · Ollie keeps it in mind`;
+}
+
+/* Rules for planning, told to Ollie in the chat. Open while there are none, so the hint is seen. */
+function planRulesCard(rules, del) {
+  const tell = () => { $("#sheet").close(); chat.draft = "New rule: "; setTab("chat"); };
+  return h("details", { class: "card", open: !rules.length }, h("summary", {}, `Planning rules (${rules.length})`),
+    rules.length ? rules.map(r => h("div", { class: "rowx" },
+      h("span", { class: "name" }, r.text, h("span", { class: "sub" }, ruleSummary(r))),
+      h("button", { class: "danger", "aria-label": "Remove rule", onclick: () => { if (confirm(`Drop the rule “${r.text}”?`)) del(`/plan-rules/${r.id}`)(); } }, "✕")))
+      : h("p", { class: "muted" }, "Ollie follows these every time it plans. Just tell Ollie, like \u201cSundays should be a 4 or 5 star meal that's hard to make.\u201d"),
+    h("button", { style: "width:100%;margin-top:10px", onclick: tell }, "Tell Ollie a rule"));
+}
+
 async function familySection() {
-  let meals = [], fam = { people: [], rules: [] };
+  let meals = [], fam = { people: [], rules: [], plan_rules: [] };
   try { [meals, fam] = [(await api("/meals")).meals, await api("/family")]; } catch { return null; }
   const mealName = h("input", { type: "text", placeholder: "New meal name", "aria-label": "Meal name" });
   const mealIng = h("textarea", { rows: 3, placeholder: "Main ingredients, one per line (optional)", "aria-label": "Main ingredients" });
@@ -977,6 +999,7 @@ async function familySection() {
   const ri = h("input", { type: "text", placeholder: "e.g. hot dogs, hot dog buns", "aria-label": "Things to buy for it" });
   const newPerson = h("input", { type: "text", placeholder: "Add someone", "aria-label": "Name" });
   return [
+    planRulesCard(fam.plan_rules || [], del),
     h("details", { class: "card" }, h("summary", {}, `Family and who eats what (${fam.rules.length})`),
       h("div", { class: "chips" }, fam.people.map(p => h("span", { class: "chip static" }, p.name,
         h("button", { class: "x", "aria-label": "Remove " + p.name, onclick: () => { if (confirm(`Remove ${p.name} and their rules?`)) del(`/people/${p.id}`)(); } }, "✕")))),
@@ -1125,6 +1148,8 @@ async function runAction(m, n) {
     weekly_day: () => api("/staples/day", { method: "PUT", body: { day: a.day } }),
     rule_add: () => post("/rules", { person: a.person, keyword: a.keyword, home_only: a.home_only, swap_text: a.swap_text, swap_items: a.swap_items }),
     rule_remove: () => api(`/rules/${a.id}`, { method: "DELETE" }),
+    plan_rule_add: () => post("/plan-rules", a.rule),
+    plan_rule_remove: () => api(`/plan-rules/${a.id}`, { method: "DELETE" }),
     meal_add: () => post("/meals", { name: a.name, kind: a.kind, ingredients: a.ingredients }),
     meal_edit: () => api(`/meals/${a.meal_id}`, { method: "PATCH", body: a.changes }),
     meal_remove: () => api(`/meals/${a.meal_id}`, { method: "DELETE" }),

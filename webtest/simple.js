@@ -81,7 +81,14 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   // Meals & family has What we keep
   click(btn("Meals & family")); await waitFor(() => !!btn("What we keep", $("#sheet")));
   check(!!btn("What we keep", $("#sheet")), "Meals & family has What we keep");
+  check(/Planning rules \(0\)/.test(sheet()) && /Just tell Ollie/.test(sheet()), "Meals & family has Planning rules, with how to add one");
   click(btn("Done", $("#sheet"))); await sleep(300);
+  const rule = await api("/plan-rules", { method: "POST", body: JSON.stringify({ text: "Sundays: 4 or 5 stars, hard to make", days: [6], min_stars: 4, effort: ["hard"] }) });
+  click(btn("Meals & family")); await waitFor(() => /Planning rules \(1\)/.test(sheet()));
+  check(/Sundays: 4 or 5 stars, hard to make/.test(sheet()) && /Sundays · 4\+ stars · hard/.test(sheet()), "a saved rule shows with what it checks");
+  click(btn("Tell Ollie a rule", $("#sheet"))); await waitFor(() => !!$("#view textarea"));
+  check(!$("#sheet").hasAttribute("open") && $("#view textarea").value === "New rule: ", "'Tell Ollie a rule' opens the chat ready to type");
+  await fetch(`${BASE}/v1/plan-rules/${rule.id}`, { method: "DELETE", headers: { Authorization: "Bearer " + TOKEN } });
 
   // shopping: tick, Done shopping, no put-away sheet
   tab("list"); await sleep(1200);
