@@ -581,7 +581,7 @@ function weekCard(W, days) {
     try { const r = await api("/plan/generate", { method: "POST", body: { days, todo }, timeout: 120000 }); ok = true; if (r.note) toast(r.note, 5000); else if (msg) toast(msg); }
     catch (e) { toast(e.message); }
     state.planBusy = false; if (state.tab === "dinner") renderDinner();
-    if (ok && !todo) whatWeNeedSheet(days, "What we need this week");        // a whole new week: show the shopping right away
+    if (ok && (!todo || todo.length > 1)) whatWeNeedSheet(days, "What we need this week");   // a new week (or its gaps): show the shopping right away
   };
   const row = (d, i) => {
     const p = d.plan;
@@ -598,9 +598,12 @@ function weekCard(W, days) {
         p && p.note ? h("span", { class: "sub" }, p.note) : null),
       h("span", { class: "chev", "aria-hidden": "true" }, "›"));
   };
+  // Some nights planned by hand, some empty: one tap fills only the empty ones.
+  const gaps = W.days.filter(d => !d.plan).map(d => d.day);
   return h("div", { class: "card" },
     h("div", { class: "row" }, h("div", { class: "grow loc-title" }, "This week"),
-      planned ? h("button", { class: "linkish", disabled: state.planBusy, onclick: () => { if (confirm("Replan all 7 days? Your changes to this week will be replaced.")) go(null, "New plan ready"); } }, "Replan week") : null),
+      planned && gaps.length && !state.planBusy ? h("button", { class: "plan-gaps", onclick: () => go(gaps, `Planned ${gaps.length} night${gaps.length > 1 ? "s" : ""}. Tap a day to change it.`) },
+        sparkIcon(), gaps.length === 1 ? "Plan the empty day" : `Plan ${gaps.length} empty days`) : null),
     W.use_up && W.use_up.length ? h("div", { class: "chips use-up" }, h("span", { class: "sub" }, "Using up:"),
       W.use_up.map(u => h("span", { class: "chip static" }, u.name, h("button", { class: "x", "aria-label": "Done using up " + u.name, onclick: async () => {
         try { await api("/kitchen/use-up?name=" + encodeURIComponent(u.name), { method: "DELETE" }); renderDinner(); } catch (e) { toast(e.message); } } }, "✕")))) : null,
@@ -609,8 +612,11 @@ function weekCard(W, days) {
     W.days.map(row),
     W.warnings.map(w => h("p", { class: "sub warn", style: "margin:8px 0 0" }, w)),
     planned ? h("button", { class: "needs-btn", onclick: () => whatWeNeedSheet(days, "What we need this week") },
-      cartIcon(), h("span", { class: "grow" }, "What we need this week"), h("span", { class: "chev", "aria-hidden": "true" }, "›")) : null);
+      cartIcon(), h("span", { class: "grow" }, "What we need this week"), h("span", { class: "chev", "aria-hidden": "true" }, "›")) : null,
+    planned ? h("button", { class: "linkish replan", disabled: state.planBusy, onclick: () => { if (confirm("Replan all 7 days? Every night, including the ones you picked, gets a new idea.")) go(null, "New plan ready"); } }, "Replan the whole week") : null);
 }
+
+const sparkIcon = () => svgIcon('<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>', "spark-icon");
 
 const cartIcon = () => svgIcon('<path d="M3 4h2.2l2.3 11h10.2L20 7.5H6.2"/><circle cx="9" cy="19" r="1.4"/><circle cx="16.5" cy="19" r="1.4"/>', "ask-icon");
 

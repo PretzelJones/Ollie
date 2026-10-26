@@ -92,6 +92,16 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   const k = await api("/kitchen");
   check(k.bought.some(b => b.name === "ground beef"), "what was bought shows under Bought lately");
 
+  // two nights picked by hand: "Plan N empty days" fills only the others
+  tab("dinner"); await waitFor(() => !!$("#view .plan-gaps"));
+  const gapBtn = $("#view .plan-gaps");
+  check(gapBtn && /Plan 5 empty days/.test(gapBtn.textContent) && /Replan the whole week/.test(view()), `the week offers '${gapBtn && gapBtn.textContent}'`);
+  click(gapBtn); await waitFor(() => !$("#view .plan-gaps") && $("#sheet").hasAttribute("open"), 20000);
+  const wk = (await api("/plan?days=" + days.join(","))).days;
+  check(wk.every(d => d.plan) && wk[1].plan.title === "Tacos" && wk[2].plan.title === "Cheeseburgers and Fries", "it plans the empty nights and keeps the two picked by hand");
+  check(/What we need this week/.test(sheet()), "then shows What we need this week");
+  $("#sheet").removeAttribute("open");
+
   // the Board: anyone can add, and it lands on the shopping list
   w.localStorage.setItem("who", JSON.stringify("Emma"));
   tab("board"); await waitFor(() => /Board/.test(view()) && !!$("#view input[type=text]"));
