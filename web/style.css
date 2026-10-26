@@ -315,3 +315,17 @@ nav#tabs button[hidden] { display: none; }
   font-weight: 600; font-size: .98rem; }
 .plan-gaps .spark-icon { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
 button.linkish.replan { display: block; margin: 12px auto 0; font-size: .9rem; color: var(--muted); }
+
+/* Day sheet: the plan in a card, then "Change it" with Let Ollie pick on top. */
+.plan-card { margin: 10px 0 0; }
+.plan-card .sugg-name { font-size: 1.35rem; }
+.plan-card > input[type=text] { margin-top: 12px; }
+.ollie-pick { display: flex; width: 100%; align-items: center; justify-content: center; gap: 8px; min-height: 50px; margin: 6px 0 2px;
+  padding: 8px 14px; border-radius: 14px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--accent);
+  font-weight: 600; font-size: 1rem; }
+.ollie-pick.first { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.ollie-pick .spark-icon { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+.ollie-pick:disabled { opacity: .7; }
+.meal-picker .meal-list.picker { max-height: 46vh; }
+.typed-meal { margin: 8px 0 0; }
+button.linkish.danger-link { display: block; margin: 18px auto 4px; color: var(--bad); font-size: .95rem; }

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import sys
 import tempfile
 from datetime import date, datetime, timedelta
@@ -982,9 +983,70 @@ def candidates(conn) -> list[dict]:
         ing = main_ingredients(m)
         have = [i for i in ing if _have(conn, i, cache)]
         out.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "ingredients": ing, "have": have,
-                    "likes": m["likes"], "effort": m["effort"],
+                    "likes": m["likes"], "effort": m["effort"], "style": meal_style(m["name"], m["kind"], m["ingredients"]),
                     "missing": [i for i in ing if i not in have], "coverage": len(have) / len(ing) if ing else 0.0})
     return out
+
+
+# ------------------------------------------------- variety: what kind of dinner it is
+# Two Italian dinners (pasta, lasagna, pizza) on Saturday and Sunday is too much of a kind. The kind comes from the name
+# first, then from telltale ingredients; anything else has no kind and is never held back.
+STYLES = (("Italian", ("pizza", "pasta", "spaghetti", "lasagna", "ziti", "shells", "ravioli", "tortellini", "alfredo", "parm",
+                       "marinara", "manicotti", "penne", "fettuccine", "linguine", "gnocchi", "calzone", "stromboli", "meatball")),
+          ("Mexican", ("taco", "enchilada", "burrito", "quesadilla", "fajita", "nacho", "tamale", "chimichanga", "tex-mex")),
+          ("Asian", ("stir fry", "stir-fry", "teriyaki", "fried rice", "lo mein", "chinese", "sushi", "ramen", "curry", "pad thai",
+                     "orange chicken", "sesame chicken", "dumpling", "egg roll")),
+          ("Cajun", ("jambalaya", "gumbo", "etouffee", "étouffée", "red beans")),
+          ("Burgers & sandwiches", ("burger", "hot dog", "sandwich", "slider", "grilled cheese", "sloppy joe")),
+          ("Soup & chili", ("soup", "chili", "stew", "chowder")))
+STYLE_INGREDIENTS = (("Italian", ("pasta sauce", "marinara", "pizza sauce", "pizza dough", "lasagna", "ziti", "ricotta")),
+                     ("Mexican", ("tortilla", "taco", "enchilada sauce", "salsa")))
+CLOSE = 2          # the same kind of dinner: never on back-to-back nights, and not two nights apart if it can be helped
+STYLE_CAP = 2      # and at most two of a kind in any week (pizza night counts as Italian)
+
+
+def _has(text: str, words) -> bool:
+    return any(re.search(r"\b" + re.escape(w), text) for w in words)
+
+
+def meal_style(title: str, kind: str | None = None, ingredients=(), why: str | None = None) -> str | None:
+    """'Lasagna' -> Italian, 'Tacos' -> Mexican, breakfast for dinner -> Breakfast, Friday's pizza place -> Italian."""
+    if kind == "breakfast_dinner":
+        return "Breakfast"
+    for text, table in ((f"{title} {why or ''}".lower(), STYLES), (" ".join(ingredients).lower(), STYLE_INGREDIENTS)):
+        hit = next((name for name, words in table if _has(text, words)), None)
+        if hit:
+            return hit
+    return None
+
+
+def row_style(conn, row: dict | None) -> str | None:
+    if row is None:
+        return None
+    meal = core.get_family_meal(conn, row["meal_id"]) if row.get("meal_id") else None
+    return meal_style(row["title"], meal["kind"] if meal else None, (meal or {}).get("ingredients", []), row.get("why"))
+
+
+def _apart(a: str, b: str) -> int:
+    return abs((date.fromisoformat(a) - date.fromisoformat(b)).days)
+
+
+def fits(day: str, style: str | None, taken: dict[str, str | None], close: int = CLOSE, cap: int | None = STYLE_CAP) -> bool:
+    """Can a dinner of this kind go on `day`, given the kinds already on other nights ({day: style})?"""
+    if not style:
+        return True
+    same = [d for d, s in taken.items() if s == style and d != day]
+    if any(_apart(d, day) <= close for d in same):
+        return False
+    return cap is None or sum(1 for d in same if _apart(d, day) <= 3) < cap
+
+
+def taken_styles(conn, days: list[str], skip: set[str]) -> dict[str, str | None]:
+    """The kind of dinner on every planned night from two days before `days` to two days after (minus `skip`)."""
+    lo = (date.fromisoformat(min(days)) - timedelta(days=CLOSE)).isoformat()
+    hi = (date.fromisoformat(max(days)) + timedelta(days=CLOSE)).isoformat()
+    return {r["day"]: row_style(conn, dict(r)) for r in conn.execute("SELECT * FROM plan_days WHERE day BETWEEN ? AND ?", (lo, hi))
+            if r["day"] not in skip and not r["skipped_at"]}
 
 
 LIKED = 4.0        # a meal averaging this or more is a family favourite: it comes up more often
@@ -1009,7 +1071,8 @@ def _fixed_pick(conn, options: list[str]) -> str:
     return min(options, key=lambda o: (last[o], options.index(o)))
 
 
-def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict]) -> str:
+def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict], taken: dict[str, str | None] | None = None,
+                 avoid: set[str] | None = None) -> str:
     recent = core.recent_cooked(conn, 14)
     rules = list_rules(conn)
     pantry, extra = tracking(conn), [u["name"] for u in use_up(conn)]
@@ -1017,7 +1080,10 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict])
         "Plan family dinners. Pick ONLY from the MEALS list, using the exact name.",
         "",
         "DAYS TO PLAN: " + "; ".join(f"{d} ({date.fromisoformat(d).strftime('%A')})" for d in todo),
-        "ALREADY PLANNED THIS WEEK (don't repeat): " + ("; ".join(f"{label(d)}: {t}" for d, t in sorted(keep.items())) or "nothing"),
+        "ALREADY PLANNED THIS WEEK (don't repeat): " + ("; ".join(f"{label(d)} {d}: {t}" + (f" [{(taken or {}).get(d)}]" if (taken or {}).get(d) else "")
+                                                                   for d, t in sorted(keep.items())) or "nothing"),
+        "NEARBY NIGHTS (kind of dinner): " + ("; ".join(f"{d}: {s}" for d, s in sorted((taken or {}).items()) if s and d not in keep) or "nothing"),
+        "DON'T PICK (they just asked for something different): " + (", ".join(sorted(avoid)) if avoid else "nothing"),
         "COOKED RECENTLY (avoid, except family favorites after 7 days): " + ("; ".join(f"{r['name']} ({r['cooked_at'][:10]})" for r in recent) or "nothing logged"),
         "",
         "USE UP THIS WEEK (plan meals that use these, early in the week): " + (", ".join(extra) or "nothing"),
@@ -1031,6 +1097,7 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict])
         tags = [t for t in ((c["effort"] + " to make") if c.get("effort") else None,
                             f"family rating {c['likes']:g}/5" if c.get("likes") is not None else None,
                             "FAMILY FAVORITE" if c.get("likes") is not None and c["likes"] >= LIKED else None) if t]
+        tags = ([c["style"]] if c.get("style") else []) + tags
         lines.append(f"- {c['name']}{' (breakfast for dinner)' if c['kind'] == 'breakfast_dinner' else ''}: {ing}"
                      + (f" [{', '.join(tags)}]" if tags else ""))
     if rules:
@@ -1042,7 +1109,9 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict])
         ("Rules: strongly prefer meals the pantry mostly covers. " if pantry else "Rules: ")
         + "Plan the USE UP items first. No meal twice in the week, ever. FAMILY FAVORITES (rated 4 or "
         "5) should come up more often than other meals: pick them whenever they fit, and they may return after a week even if "
-        "cooked recently. Avoid meals rated 2 or below. Vary it (not pasta every night; mix chicken, beef, pasta, soup). "
+        "cooked recently. Avoid meals rated 2 or below. VARIETY: the [kind] tags (Italian includes pasta and pizza, and pizza night is "
+        "Italian): never the same kind on back-to-back nights or with only one night between, and at most two of a kind in a week. "
+        "Mix chicken, beef, pasta, soup. "
         "Breakfast for dinner at most once a week. Keep weeknights simple (easy or medium effort); save hard meals for the weekend.",
         'Reply with ONLY JSON: {"days":[{"date":"YYYY-MM-DD","meal":"exact name","why":"under 12 words"}]}',
     ]
@@ -1050,33 +1119,43 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict])
 
 
 def fallback_picks(todo: list[str], keep: dict[str, str], cands: list[dict], recent: set[str], rng=random,
-                   recent_week: set[str] | None = None) -> dict[str, dict]:
-    """No AI: pantry coverage plus how much the family likes it, no repeats in the week, skipping recent meals when possible.
-    Favourites (4+ stars) may come back after a week; meals the family doesn't like are picked last."""
-    used = {t.lower() for t in keep.values()}
+                   recent_week: set[str] | None = None, taken: dict[str, str | None] | None = None,
+                   avoid: set[str] | None = None) -> dict[str, dict]:
+    """No AI: what we have plus how much the family likes it, no repeats in the week, skipping recent meals and the same
+    kind of dinner close by when possible (`taken`: {day: kind} of the other nights). Favourites (4+ stars) may come back
+    after a week; meals the family doesn't like are picked last; `avoid` (just replaced) never."""
+    used = {t.lower() for t in keep.values()} | {a.lower() for a in avoid or ()}
+    taken = dict(taken or {})
     recent_week = recent if recent_week is None else recent_week
     pool = sorted(cands, key=lambda c: (-(c["coverage"] + _taste(c)), rng.random()))
     picks = {}
     for d in todo:
         def lately(c):
             return c["name"].lower() in (recent_week if _taste(c) > 0 else recent)
-        choice = next((c for c in pool if c["name"].lower() not in used and not lately(c)), None) \
-            or next((c for c in pool if c["name"].lower() not in used), None)
+        tiers = (lambda c: not lately(c) and fits(d, c.get("style"), taken),           # best: fresh, and spaced out
+                 lambda c: not lately(c) and fits(d, c.get("style"), taken, close=1, cap=None),
+                 lambda c: fits(d, c.get("style"), taken, close=1, cap=None),
+                 lambda c: True)
+        choice = next((c for ok in tiers for c in pool if c["name"].lower() not in used and ok(c)), None)
         if choice is None:
             break
         used.add(choice["name"].lower())
+        taken[d] = choice.get("style")
         picks[d] = {"meal": choice["name"], "why": "A family favorite." if _taste(choice) > 0
                     else "Uses what we have." if choice["coverage"] >= .5 else "A change of pace."}
     return picks
 
 
-def generate(conn, days: list[str], todo: list[str], planner=None) -> dict:
+def generate(conn, days: list[str], todo: list[str], planner=None, avoid: list[str] | None = None) -> dict:
     """(Re)plan the days in `todo` (all within the week `days`). Fixed nights (Friday pizza) are filled without the AI.
+    A night being replanned never gets its own meal back, nor anything in `avoid` (ideas already turned down for it).
     Returns the week plus a note when the AI couldn't help and plain code picked instead."""
     days = [_day(d) for d in days]
     todo = [_day(d) for d in todo]
     fixed = fixed_days(conn)
     keep = {d: r["title"] for d in days if d not in todo and (r := _row(conn, d))}
+    avoid_set = {a.strip().lower() for a in avoid or [] if a and a.strip()}
+    avoid_set |= {r["title"].lower() for d in todo if (r := _row(conn, d)) and r["kind"] != "takeout"}
     ai_days = []
     for d in todo:
         f = fixed.get(str(date.fromisoformat(d).weekday()))
@@ -1091,24 +1170,27 @@ def generate(conn, days: list[str], todo: list[str], planner=None) -> dict:
         cands = candidates(conn)
         by_name = {c["name"].lower(): c for c in cands}
         picks: dict[str, dict] = {}
+        taken = taken_styles(conn, days, set(ai_days))
         if planner is not None:
             try:
-                raw = planner.ask(build_prompt(conn, ai_days, keep, cands))
-                used = {t.lower() for t in keep.values()}
-                for p in raw if isinstance(raw, list) else []:
-                    if not isinstance(p, dict):
-                        continue
+                raw = planner.ask(build_prompt(conn, ai_days, keep, cands, taken, avoid_set))
+                used = {t.lower() for t in keep.values()} | avoid_set
+                raw = sorted((p for p in raw if isinstance(p, dict)), key=lambda p: str(p.get("date", ""))) if isinstance(raw, list) else []
+                for p in raw:
                     d, name = str(p.get("date", "")), str(p.get("meal", "")).strip().lower()
-                    if d in ai_days and d not in picks and name in by_name and name not in used:
+                    if d in ai_days and d not in picks and name in by_name and name not in used \
+                            and fits(d, by_name[name]["style"], taken):        # too much of a kind: plain code picks instead
                         picks[d] = {"meal": by_name[name]["name"], "why": str(p.get("why") or "")[:200]}
                         used.add(name)
+                        taken[d] = by_name[name]["style"]
             except Exception as exc:                          # the plan still gets made
                 note = f"Ollie couldn't help just now ({str(exc)[:80]}), so these are picked from our favorites."
         left = [d for d in ai_days if d not in picks]
         if left:
             recent = {r["name"].lower() for r in core.recent_cooked(conn, 14)}
             recent_week = {r["name"].lower() for r in core.recent_cooked(conn, 7)}
-            picks.update(fallback_picks(left, {**keep, **{d: p["meal"] for d, p in picks.items()}}, cands, recent, recent_week=recent_week))
+            picks.update(fallback_picks(left, {**keep, **{d: p["meal"] for d, p in picks.items()}}, cands, recent, recent_week=recent_week,
+                                        taken=taken, avoid=avoid_set))
         for d in ai_days:
             if d in picks:
                 set_day(conn, d, meal_id=by_name[picks[d]["meal"].lower()]["id"], why=picks[d]["why"])

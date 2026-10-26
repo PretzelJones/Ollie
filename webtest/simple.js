@@ -32,7 +32,7 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
       w.indexedDB = indexedDB; w.IDBKeyRange = IDBKeyRange;
       w.localStorage.setItem("token", JSON.stringify(TOKEN));
       w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
-      w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+      w.HTMLDialogElement.prototype.close = function () { const was = this.hasAttribute("open"); this.removeAttribute("open"); if (was) this.dispatchEvent(new w.Event("close")); };
       w.confirm = () => true; w.scrollTo = () => {};
     },
   });

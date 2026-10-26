@@ -138,6 +138,7 @@ class NeedsAdd(BaseModel):
 class PlanAsk(BaseModel):
     days: list[str]                 # the week being shown (the family's local dates)
     todo: list[str] | None = None   # which of them to (re)plan; default all
+    avoid: list[str] = []           # meals already turned down for these nights ("Let Ollie pick" again)
 
 
 class PlanDay(BaseModel):
@@ -663,7 +664,7 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @synced
     def generate_plan(body: PlanAsk, c=Depends(conn_dep)):
         p = get_planner()
-        return plan.generate(c, body.days[:14], (body.todo or body.days)[:14], planner=Unlocked(p) if p else None)
+        return plan.generate(c, body.days[:14], (body.todo or body.days)[:14], planner=Unlocked(p) if p else None, avoid=body.avoid[:30])
 
     @app.put("/v1/plan/{day}", dependencies=api)
     @synced
