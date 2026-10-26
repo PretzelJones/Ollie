@@ -42,8 +42,8 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   const tab = n => click($(`#tabs button[data-tab="${n}"]`));
   await sleep(1500);
 
-  const shown = [...w.document.querySelectorAll("#tabs button")].filter(b => !b.hidden).map(b => b.textContent.trim());
-  check(shown.join() === "Dinner,List,Ollie", `three tabs: ${shown.join(", ")}`);
+  const shown = [...w.document.querySelectorAll("#tabs button")].filter(b => !b.hidden).map(b => b.querySelector(".tab-label").textContent);
+  check(shown.join() === "Dinner,List,Board,Ollie", `four tabs: ${shown.join(", ")}`);
   check(/This week/.test(view()) && !/marked at 8 PM/.test(view()) && !bad(view()), "Dinner shows the week cleanly");
 
   click(btn("What we need this week")); await waitFor(() => !!$("#sheet .need-row"));
@@ -91,6 +91,14 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   check(!$("#sheet").hasAttribute("open") && !/Put it away/.test(sheet()), "Done shopping finishes the trip without a put-away step");
   const k = await api("/kitchen");
   check(k.bought.some(b => b.name === "ground beef"), "what was bought shows under Bought lately");
+
+  // the Board: anyone can add, and it lands on the shopping list
+  w.localStorage.setItem("who", JSON.stringify("Emma"));
+  tab("board"); await waitFor(() => /Board/.test(view()) && !!$("#view input[type=text]"));
+  check(/Anyone can add/.test(view()) && /Posting as Emma/.test(view()) && !bad(view()), "the Board tab is back for everyone");
+  $("#view input[type=text]").value = "Goldfish crackers"; click(btn("Add", $("#view"))); await waitFor(() => /Goldfish crackers/.test(view()));
+  check(/Goldfish crackers/.test(view()) && (await api("/list")).open.some(i => i.name === "Goldfish crackers" && i.source === "board"), "adding to the Board puts it on the shopping list");
+  check($("#board-badge") && !$("#board-badge").hidden, "the Board tab shows a count");
 
   tab("chat"); await sleep(1200);
   check(/Ask about dinner, the plan or the list/.test(view()) || /dinner or the list/.test($("#view textarea").placeholder), "the chat talks about dinner and the list, not the pantry");

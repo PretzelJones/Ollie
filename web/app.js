@@ -146,7 +146,7 @@ function setTab(tab) {
   const lit = tab === "review" ? "capture" : tab;                // Review lives under Add
   document.querySelectorAll("#tabs button").forEach(b => { if (b.dataset.tab === lit) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
   clearTimeout(state.polling);
-  ({ dinner: renderDinner, chat: renderChat, list: renderList, capture: renderCapture, review: renderReview, pantry: renderPantry })[tab]();
+  ({ dinner: renderDinner, board: renderBoard, chat: renderChat, list: renderList, capture: renderCapture, review: renderReview, pantry: renderPantry })[tab]();
 }
 
 /* --------------------------------------------------------------- dinner */
@@ -982,6 +982,44 @@ function when(ts) {
   return days < 6 ? d.toLocaleDateString([], { weekday: "short" }) : d.toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
+/* ---------------------------------------------------------------- board */
+async function renderBoard() {
+  const view = $("#view");
+  let b;
+  try { b = await api("/board"); } catch (e) { fill(view, h("p", {}, e.message)); return; }
+  setBoardBadge(b.open.length);
+  const input = h("input", { type: "text", placeholder: "What do we need?", "aria-label": "What do we need", enterkeyhint: "done",
+    onkeydown: ev => { if (ev.key === "Enter") add(); } });
+  const add = async () => {
+    const text = input.value.trim(); if (!text) return;
+    try { await api("/board", { method: "POST", body: { text, author: await ensureWho() } }); renderBoard(); setTimeout(() => $("#view input[type=text]")?.focus(), 50); }
+    catch (e) { toast(e.message); }
+  };
+  const tick = (i, done) => async () => {
+    try { await api(`/board/${i.id}`, { method: "PATCH", body: { done } }); renderBoard(); if (done) toast(`Got it: ${i.text}`); }
+    catch (e) { toast(e.message); }
+  };
+  const line = (i, done) => h("label", { class: "rowx" + (done ? " done" : "") },
+    h("input", { type: "checkbox", checked: done, "aria-label": (done ? "Still need " : "Got ") + i.text, onchange: tick(i, !done) }),
+    h("span", { class: "name" }, i.text, h("span", { class: "sub" }, [i.author, when(done ? i.done_at : i.created_at)].filter(Boolean).join(" · "))),
+    done ? null : h("button", { class: "danger", "aria-label": "Remove " + i.text, onclick: async ev => { ev.preventDefault();
+      try { await api(`/board/${i.id}`, { method: "DELETE" }); renderBoard(); } catch (e) { toast(e.message); } } }, "✕"));
+  fill(view, h("h1", {}, "Board"),
+    h("p", { class: "muted", style: "margin-bottom:0" }, "Anyone can add what we need. It goes on the shopping list too. Tick things off when you get them."),
+    whoChip(renderBoard),
+    h("div", { class: "row" }, h("div", { class: "grow" }, input), h("button", { class: "primary", onclick: add }, "Add")),
+    h("div", { class: "card" }, b.open.length ? b.open.map(i => line(i, false)) : h("p", { class: "muted", style: "margin:0" }, "Nothing needed right now.")),
+    b.done.length ? h("details", { class: "card" }, h("summary", {}, `Got it (${b.done.length})`), b.done.map(i => line(i, true)),
+      h("button", { style: "width:100%;margin-top:10px", onclick: async () => {
+        if (!confirm("Clear the ticked-off list?")) return;
+        try { await api("/board/done", { method: "DELETE" }); renderBoard(); } catch (e) { toast(e.message); } } }, "Clear this list")) : null);
+  state.polling = setTimeout(() => { if (state.tab === "board" && document.activeElement !== $("#view input[type=text]")) renderBoard(); }, 20000);
+}
+
+function setBoardBadge(n) { const el = $("#board-badge"); if (!el) return; el.textContent = n; el.hidden = n === 0; }
+async function refreshBoardBadge() { try { setBoardBadge((await api("/board")).open.length); } catch { /* offline */ } }
+
+
 /* ----------------------------------------------------------------- chat */
 const assistant = { name: "Ollie" };                  // the AI's name (server setting MEALS_ASSISTANT_NAME)
 const chat = { messages: null, waiting: false, error: null, done: new Map(), selected: null };   // selected: message showing Delete   // done: message id -> action indexes already run
@@ -1201,7 +1239,7 @@ async function renderList() {
     try { await api("/list", { method: "POST", body: { name, store: where === "all" ? null : where } }); await renderList(); $("#view input[type=text]")?.focus(); }
     catch (e) { toast(e.message); }
   };
-  const tick = (i, on) => async () => { try { await api(`/list/${i.id}`, { method: "PATCH", body: { got: on } }); renderList(); } catch (e) { toast(e.message); } };
+  const tick = (i, on) => async () => { try { await api(`/list/${i.id}`, { method: "PATCH", body: { got: on } }); renderList(); refreshBoardBadge(); } catch (e) { toast(e.message); } };
   const line = (i, inCart) => h("div", { class: "rowx" + (inCart ? " done" : "") },
     h("input", { type: "checkbox", checked: inCart, "aria-label": (inCart ? "Put back " : "Got ") + i.name, onchange: tick(i, !inCart) }),
     h("span", { class: "name", style: "cursor:pointer", onclick: () => editListItem(i, L) }, i.name,
@@ -1891,6 +1929,7 @@ async function start() {
   $("#tabs").hidden = false;
   document.querySelectorAll("#tabs button").forEach(b => { b.onclick = () => setTab(b.dataset.tab); });
   setTab(state.tab);
+  refreshBoardBadge();
   if (state.pantry) { flushQueue(); refreshBadge(); }
 }
 

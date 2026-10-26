@@ -23,7 +23,7 @@ below are kept and come back with `python -m app.plan pantry on` (`pantry off` h
 | **Add (camera)** | Photograph a shelf, the fridge or a receipt. The photos are read by a vision model into a list of detected items. |
 | **Review** | Check what the photos found (edit, delete, add, merge with an existing item) before anything enters the pantry. |
 | **Pantry** | Everything on hand, by location, with search, bulk select and a Trash you can restore from. |
-| **Board** (`/board`) | A cut-down page for a shared tablet: view and add to a "needs" board, nothing else. |
+| **Board** | Anyone in the family adds what we need (with their name); it goes on the shopping list too, and ticking it off the list ticks it off the board. Also at `/board` as a cut-down page for a shared tablet. |
 
 Also built in:
 

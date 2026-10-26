@@ -39,8 +39,8 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   const segBtn = t => [...w.document.querySelectorAll("#view .seg button")].find(c => c.textContent === t);
   const tileBtn = t => [...w.document.querySelectorAll("#view .tile")].find(c => c.querySelector(".tile-title").textContent === t);
 
-  check(/Dinner/.test(view()) && w.document.querySelectorAll("#tabs button").length === 5
-    && [...w.document.querySelectorAll("#tabs .tab-label")].map(x => x.textContent).join() === "Dinner,List,Add,Ollie,Pantry", "opens on Dinner with 5 labeled tabs");
+  check(/Dinner/.test(view()) && w.document.querySelectorAll("#tabs button").length === 6
+    && [...w.document.querySelectorAll("#tabs .tab-label")].map(x => x.textContent).join() === "Dinner,List,Add,Board,Ollie,Pantry", "opens on Dinner with 6 labeled tabs");
   tab("capture"); await sleep(1000);
   check(/Add to the pantry/.test(view()) && /What are you adding\?/.test(view()) && /Where are you\?/.test(view()) && !bad(view()), "capture screen shows its steps");
   check(!segBtn("Counter") && !!segBtn("Fridge") && !!segBtn("Freezer") && !!segBtn("Pantry"), "places are Fridge, Freezer, Pantry");
