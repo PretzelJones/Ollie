@@ -1276,20 +1276,26 @@ async function renderChat(reload = true) {
   const earlier = chat.messages.filter(old), recent = chat.messages.filter(m => !old(m));
   const ideas = state.pantry ? ["What can we make tonight?", "What's running low?", "Plan the rest of the week"]
     : ["What can we make tonight?", "We have extra ground beef", "Plan the rest of the week"];
+  // The messages scroll in their own box between the title (with Clear) and the message box, so a long chat never
+  // pushes Clear out of reach. Stay at the bottom when new messages come in; otherwise keep the place (tapping one).
+  const prev = view.querySelector(".chatscroll");
+  const stick = reload || !prev || prev.scrollHeight - prev.scrollTop - prev.clientHeight < 80, was = prev ? prev.scrollTop : 0;
   fill(view, h("div", { class: "row" }, h("h1", { class: "grow" }, "Ask " + assistant.name),
       chat.messages.length ? h("button", { onclick: async () => {
         if (!confirm("Clear the whole chat?")) return;
         try { await api("/chat", { method: "DELETE" }); chat.messages = []; renderChat(); } catch (e) { toast(e.message); } } }, "Clear") : null),
     whoChip(() => renderChat(false)),
-    earlier.length ? h("details", { class: "earlier" }, h("summary", {}, `Earlier (${earlier.length})`), h("div", { class: "chatlog" }, earlier.map(bubble))) : null,
-    recent.length ? h("p", { class: "muted", style: "font-size:.85rem;margin:0" }, "Tap a message to delete it.")
-      : h("div", {}, h("p", { class: "muted", style: "margin-bottom:4px" }, (state.pantry ? "Ask about food, the pantry or the list." : "Ask about dinner, the plan or the list.") + " Tap the keyboard's mic to talk instead."),
-          h("div", { class: "chips" }, ideas.map(t => h("button", { class: "chip small", onclick: () => sendChat(t) }, t)))),
-    h("div", { class: "chatlog" }, recent.map(bubble),
-      chat.waiting ? h("div", { class: "msg ai" }, h("span", { class: "spinner" }), "Thinking…") : null,
-      chat.error ? h("p", { class: "muted" }, chat.error) : null),
+    h("div", { class: "chatscroll" },
+      earlier.length ? h("details", { class: "earlier" }, h("summary", {}, `Earlier (${earlier.length})`), h("div", { class: "chatlog" }, earlier.map(bubble))) : null,
+      recent.length ? h("p", { class: "muted", style: "font-size:.85rem;margin:0" }, "Tap a message to delete it.")
+        : h("div", {}, h("p", { class: "muted", style: "margin-bottom:4px" }, (state.pantry ? "Ask about food, the pantry or the list." : "Ask about dinner, the plan or the list.") + " Tap the keyboard's mic to talk instead."),
+            h("div", { class: "chips" }, ideas.map(t => h("button", { class: "chip small", onclick: () => sendChat(t) }, t)))),
+      h("div", { class: "chatlog" }, recent.map(bubble),
+        chat.waiting ? h("div", { class: "msg ai" }, h("span", { class: "spinner" }), "Thinking…") : null,
+        chat.error ? h("p", { class: "muted" }, chat.error) : null)),
     h("div", { class: "composer" }, box, h("button", { class: "primary", disabled: chat.waiting, onclick: go }, "Send")));
-  if (reload) window.scrollTo(0, document.body.scrollHeight);
+  const scroller = view.querySelector(".chatscroll");
+  scroller.scrollTop = stick ? scroller.scrollHeight : was;
 }
 
 /* -------------------------------------------------------- shopping list */

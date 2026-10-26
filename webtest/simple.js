@@ -119,6 +119,9 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
 
   tab("chat"); await sleep(1200);
   check(/Ask about dinner, the plan or the list/.test(view()) || /dinner or the list/.test($("#view textarea").placeholder), "the chat talks about dinner and the list, not the pantry");
+  const scroller = $("#view .chatscroll");
+  check(scroller && scroller.querySelector(".chatlog") && !scroller.contains($("#view h1")) && !scroller.contains($("#view .composer")),
+    "chat messages scroll in their own box, between the title and the message box");
 
   console.log(failed ? `${failed} FAILED` : "all passed");
   process.exit(failed ? 1 : 0);

@@ -332,3 +332,12 @@ button.linkish.danger-link { display: block; margin: 18px auto 4px; color: var(-
 .ollie-card { margin: 6px 0 2px; border: 1px solid var(--accent); }
 .ollie-card .sugg-name { font-size: 1.25rem; }
 .ollie-card .row button { white-space: nowrap; padding-left: 10px; padding-right: 10px; }
+
+/* Chat: the messages scroll in their own box; the title (with Clear) stays at the top, the message box at the bottom */
+body[data-view="chat"] main { display: flex; flex-direction: column; padding-bottom: 0;
+  height: calc(100vh - env(safe-area-inset-top) - 76px - env(safe-area-inset-bottom));
+  height: calc(100dvh - env(safe-area-inset-top) - 76px - env(safe-area-inset-bottom)); }
+body[data-view="chat"] main > * { flex-shrink: 0; }
+body[data-view="chat"] main > .chatscroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch; margin: 0 -16px; padding: 0 16px; border-top: 1px solid var(--line); }
+body[data-view="chat"] .composer { position: static; padding: 8px 0 10px; }
