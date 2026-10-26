@@ -8,6 +8,13 @@ Ollie keeps track of what is in the fridge, freezer and pantry, plans the week's
 
 ## What it does
 
+**No pantry list (the default since 2026-10-26).** The family doesn't keep an inventory. The app works from the recipes,
+a short list of things **always on hand**, extras to **use up this week**, and what was **bought lately** (ticked off the
+shopping list in the last 6 days, until a dinner made since uses it). Each week: plan, then "What we need this week"
+(every ingredient with the week's amounts added up, "Probably need to buy" ticked, "Probably have" with why), untick
+what's already there, and the rest goes on the list. Only **Dinner, List and Ollie** show. The pantry screens and code
+below are kept and come back with `python -m app.plan pantry on` (`pantry off` hides them again).
+
 | Tab | What it's for |
 |---|---|
 | **Dinner** | Tonight's meal and the week ahead. Mark a day made (or ordered), rate it with stars, set easy/medium/hard, add a note, swap in something easier, or get "what can we make tonight?" ideas from what's on hand. |
@@ -104,14 +111,16 @@ All settings are environment variables. `deploy/env.example` lists every one wit
 | `MEALS_VISION_MODEL` | Model used for photos and receipts |
 | `MEALS_DAILY_CALL_CAP` | Photo and receipt reads allowed per day |
 | `MEALS_ZIP` | ZIP code for weekly-ad lookups |
+| `MEALS_HEADS_UP_AT` | Dinner heads-up time with no pantry list (default 15:00): "Tacos tonight. Take the ground beef out to thaw" |
+| `MEALS_REMIND_AT` | Check-in reminder time while the pantry is tracked (default 18:30) |
 
 Never commit real values. `.env` files and databases are git-ignored.
 
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest -q            # backend, 149 tests
-bash webtest/run.sh                       # front-end smoke test against a throwaway server
+.venv/bin/python -m pytest -q            # backend, 185 tests
+bash webtest/run.sh                       # front-end checks against a throwaway server: smoke.js (pantry on), simple.js (off)
 bash webtest/shots.sh                     # phone-size screenshots (needs Playwright)
 ```
 

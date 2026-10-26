@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app import vision
+from app import plan, vision
 from app.api import create_app
 from app.config import Settings
 
@@ -36,6 +36,12 @@ def jpeg(color=(200, 30, 30), size=(3000, 2000)) -> bytes:
     buf = io.BytesIO()
     Image.new("RGB", size, color).save(buf, "JPEG")
     return buf.getvalue()
+
+
+@pytest.fixture(autouse=True)
+def pantry_tracked(monkeypatch):
+    """Most tests are about the pantry: keep tracking on unless a test turns it off (test_no_pantry.py)."""
+    monkeypatch.setattr(plan, "PANTRY_DEFAULT", True)
 
 
 @pytest.fixture

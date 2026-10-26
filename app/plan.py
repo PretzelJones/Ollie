@@ -63,6 +63,107 @@ def set_setting(conn, key: str, value) -> None:
                  (key, json.dumps(value)))
 
 
+# ------------------------------------------- pantry tracking on or off ("what we probably have")
+
+# The family stopped keeping a pantry list (2026-10-26): the plan works from the recipes, a short list of things always
+# on hand, what was bought lately and what to use up. The pantry code stays; `python -m app.plan pantry on` brings it back.
+PANTRY_DEFAULT = False
+BOUGHT_DAYS = 6                                      # something bought in the last 6 days probably hasn't been used up
+COMMON_SIDES = ("Salad", "Green beans", "Corn", "Broccoli", "Peas", "Carrots", "Mashed potatoes", "Baked potatoes",
+                "French fries", "Tater tots", "Rice", "Mac and cheese", "Garlic bread", "Dinner rolls", "Applesauce", "Fruit")
+
+
+def tracking(conn) -> bool:
+    """Is the family keeping a pantry list? Off: nothing is taken out of a pantry and the Pantry and Add screens hide."""
+    return bool(get_setting(conn, "pantry_tracking", PANTRY_DEFAULT))
+
+
+def on_hand(conn) -> list[str]:
+    """Things the family always keeps (rice, eggs, butter): never on "What we need" as something to buy."""
+    v = get_setting(conn, "on_hand", [])
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def add_on_hand(conn, name: str) -> list[str]:
+    name = core._clean_name(name)[:60]
+    cur = on_hand(conn)
+    if core.normalize_key(name) not in {core.normalize_key(x) for x in cur}:
+        set_setting(conn, "on_hand", cur + [name])
+    return on_hand(conn)
+
+
+def remove_on_hand(conn, name: str) -> list[str]:
+    set_setting(conn, "on_hand", [x for x in on_hand(conn) if core.normalize_key(x) != core.normalize_key(name)])
+    return on_hand(conn)
+
+
+def use_up(conn) -> list[dict]:
+    """'We have extra ground beef, use it this week': [{name, until}], dropped after a week."""
+    today = core.local_today()
+    v = get_setting(conn, "use_up", [])
+    return [x for x in v if isinstance(x, dict) and x.get("name") and str(x.get("until", "")) >= today] if isinstance(v, list) else []
+
+
+def add_use_up(conn, name: str) -> list[dict]:
+    name = core._clean_name(name)[:60]
+    until = (date.fromisoformat(core.local_today()) + timedelta(days=7)).isoformat()
+    cur = [x for x in use_up(conn) if core.normalize_key(x["name"]) != core.normalize_key(name)]
+    set_setting(conn, "use_up", cur + [{"name": name, "until": until}])
+    return use_up(conn)
+
+
+def remove_use_up(conn, name: str) -> list[dict]:
+    set_setting(conn, "use_up", [x for x in use_up(conn) if core.normalize_key(x["name"]) != core.normalize_key(name)])
+    return use_up(conn)
+
+
+def _local_day(ts: str) -> str:
+    return datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(HOME_TZ).date().isoformat()
+
+
+def bought_lately(conn) -> list[dict]:
+    """Shopping-list lines ticked off in the last few days, newest first, minus anything a dinner made since then
+    used (bought Saturday for Monday's tacos: gone once the tacos are made). [{name, day, got_at}]"""
+    cutoff = (datetime.now(HOME_TZ) - timedelta(days=BOUGHT_DAYS)).astimezone(ZoneInfo("UTC")).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = conn.execute("SELECT name, got_at FROM shopping_items WHERE status IN ('got','bought') AND got_at>=? ORDER BY got_at DESC",
+                        (cutoff,)).fetchall()
+    if not rows:
+        return []
+    made = conn.execute("SELECT cooked_at, meal_id FROM meals_cooked WHERE undone_at IS NULL AND meal_id IS NOT NULL AND cooked_at>=?",
+                        (rows[-1]["got_at"],)).fetchall()
+    used = [(r["cooked_at"], (core.get_family_meal(conn, r["meal_id"]) or {}).get("ingredients", [])) for r in made]
+    out, seen = [], set()
+    for r in rows:
+        k = core.normalize_key(r["name"])
+        if k in seen:
+            continue
+        seen.add(k)
+        if any(at > r["got_at"] and any(core.ingredient_matches(line, r["name"]) for line in lines) for at, lines in used):
+            continue
+        out.append({"name": r["name"], "day": _local_day(r["got_at"]), "got_at": r["got_at"]})
+    return out
+
+
+def probably_have(conn, ingredient: str, *, _cache: dict | None = None) -> dict | None:
+    """Why we probably have this: {"why": "pantry"} (tracking on and the pantry covers it), "always" (always on hand),
+    "use_up" or "bought" (with its day). None: probably need to buy it."""
+    if tracking(conn):
+        return {"why": "pantry"} if core.covered(conn, ingredient) else None
+    c = _cache if _cache is not None else {}
+    if "on_hand" not in c:
+        c.update(on_hand=on_hand(conn), use_up=use_up(conn), bought=bought_lately(conn))
+    if any(core.ingredient_matches(ingredient, n) for n in c["on_hand"]):
+        return {"why": "always"}
+    if any(core.ingredient_matches(ingredient, u["name"]) for u in c["use_up"]):
+        return {"why": "use_up"}
+    b = next((b for b in c["bought"] if core.ingredient_matches(ingredient, b["name"])), None)
+    return {"why": "bought", "day": b["day"]} if b else None
+
+
+def _have(conn, ingredient: str, cache: dict | None = None) -> bool:
+    return probably_have(conn, ingredient, _cache=cache) is not None
+
+
 def fixed_days(conn) -> dict:
     return get_setting(conn, "plan_fixed", DEFAULT_FIXED)
 
@@ -154,7 +255,7 @@ def needs(conn, row: dict | None) -> tuple[list[str], list[str], list[dict]]:
     known = [s["name"] for s in sides if s.get("have")]              # "we have it" (not tracked in the pantry)
     if row.get("used_at"):                           # already cooked: nothing left to buy for it
         return wanted + known, [], swaps
-    have, missing, seen = [], [], set()
+    have, missing, seen, cache = [], [], set(), {}
     for i in known:
         seen.add(core.normalize_key(i)); have.append(i)
     for i in wanted:
@@ -162,7 +263,7 @@ def needs(conn, row: dict | None) -> tuple[list[str], list[str], list[dict]]:
         if not k or k in seen:
             continue
         seen.add(k)
-        (have if core.covered(conn, i) else missing).append(i)
+        (have if _have(conn, i, cache) else missing).append(i)
     return have, missing, swaps
 
 
@@ -196,14 +297,24 @@ def _side_rank(name: str, words) -> int | None:
     return next((n for n, w in enumerate(words) if core.ingredient_matches(w, name)), None)
 
 
-def side_options(conn) -> list[str]:
-    """Pantry food that makes a side, vegetables first: what the side picker offers."""
+def _food_we_have(conn) -> list[str]:
+    """Names of food we have or probably have: the pantry (tracking on), else always on hand, use up and bought lately."""
+    if tracking(conn):
+        return [i["name"] for i in core.list_items(conn, limit=2000)]
+    return on_hand(conn) + [u["name"] for u in use_up(conn)] + [b["name"] for b in bought_lately(conn)]
+
+
+def side_options(conn) -> dict:
+    """What the side picker offers: sides we have (or probably have), vegetables first, then (tracking off) the usual
+    sides to pick from. {"options": [...], "have": [...]}"""
     out = {}
-    for i in core.list_items(conn, limit=2000):
-        r = _side_rank(i["name"], SIDE_WORDS + FRUIT_WORDS)
-        if r is not None and i["name"].lower() not in out:
-            out[i["name"].lower()] = (r, i["name"])
-    return [n for _, n in sorted(out.values())]
+    for n in _food_we_have(conn):
+        r = _side_rank(n, SIDE_WORDS + FRUIT_WORDS)
+        if r is not None and n.lower() not in out:
+            out[n.lower()] = (r, n)
+    have = [n for _, n in sorted(out.values())]
+    common = [] if tracking(conn) else [s for s in COMMON_SIDES if s.lower() not in out]
+    return {"options": have + common, "have": have}
 
 
 def suggest_side(conn, day: str, exclude: set[str] | None = None) -> dict | None:
@@ -215,6 +326,8 @@ def suggest_side(conn, day: str, exclude: set[str] | None = None) -> dict | None
     meal = core.get_family_meal(conn, row["meal_id"]) if row["meal_id"] else None
     breakfast = bool(meal and meal["kind"] == "breakfast_dinner")
     words = FRUIT_WORDS if breakfast else SIDE_WORDS
+    if not breakfast and not tracking(conn):           # rice and potatoes are always around: suggest a vegetable
+        words = SIDE_WORDS[:SIDE_WORDS.index("baked beans")]
     lines = (meal or {}).get("ingredients", [])
     exclude = {x.lower() for x in (exclude or set())}
     d0 = date.fromisoformat(day)
@@ -222,11 +335,11 @@ def suggest_side(conn, day: str, exclude: set[str] | None = None) -> dict | None
                                                       (day, (d0 - timedelta(days=3)).isoformat(), (d0 + timedelta(days=3)).isoformat()))
               for s in _sides(dict(r))}
     cands = []
-    for i in core.list_items(conn, limit=2000):
-        r = _side_rank(i["name"], words)
-        if r is None or i["name"].lower() in exclude or any(core.ingredient_matches(l, i["name"]) for l in lines):
+    for n in _food_we_have(conn):
+        r = _side_rank(n, words)
+        if r is None or n.lower() in exclude or any(core.ingredient_matches(l, n) for l in lines):
             continue
-        cands.append((i["name"].lower() in nearby, r, i["name"]))
+        cands.append((n.lower() in nearby, r, n))
     if cands:
         return {"name": min(cands)[2], "auto": True}
     if breakfast:
@@ -287,42 +400,62 @@ def sync_list(conn, day: str) -> None:
         _relabel_or_drop(conn, sid)
 
 
+def _total(amounts: list[units.Amount]) -> str | None:
+    """The week's amounts of one ingredient added up: '2 lb' + '1 lb' -> '3 lb'; different units stay side by side
+    ('1 lb + 1 package')."""
+    sums: dict[str | None, float] = {}
+    for a in amounts:
+        if a.num is not None:
+            sums[a.unit] = sums.get(a.unit, 0) + a.num
+    parts = [units._fmt(n) if u is None else f"{units._fmt(n)} {units.plural(u, n)}" for u, n in sums.items()]
+    return " + ".join(parts) or None
+
+
 def what_we_need(conn, days: list[str]) -> list[dict]:
-    """Every main ingredient the planned dinners in `days` call for, once each: whether the pantry probably has it,
-    which dinners want it, and whether it's already on the shopping list. Made and skipped days are left out.
-    [{name, key, missing, on_list, for}] with the probably-missing ones first."""
+    """Every main ingredient the planned dinners in `days` call for, once each: the amounts added up, whether we
+    probably have it (and why), which dinners want it, and whether it's already on the shopping list. Made and
+    skipped days are left out. [{name, key, amount, missing, why, on_list, for}], the probably-missing ones first."""
     out: dict[str, dict] = {}
+    cache: dict = {}
     for d in [_day(x) for x in days]:
         row = _row(conn, d)
         if row is None or row.get("used_at") or row.get("skipped_at"):
             continue
         have, missing, _ = needs(conn, row)
         for ing, miss in [(i, False) for i in have] + [(i, True) for i in missing]:
-            name = core.split_amount(ing)[1]                  # the list says "spaghetti sauce", not "3 pounds"
+            a = units.parse(ing)
+            name = a.rest if a.num is not None else ing          # the list says "spaghetti sauce", not "3 pounds"
             key = core.normalize_key(name)
             if not key:
                 continue
-            e = out.setdefault(key, {"name": name, "key": key, "missing": False, "days": []})
+            e = out.setdefault(key, {"name": name, "key": key, "missing": False, "amounts": [], "days": [], "why": None, "day": None})
             e["missing"] = e["missing"] or miss
+            e["amounts"].append(a)
+            if not miss and not e["why"]:
+                p = probably_have(conn, ing, _cache=cache)
+                e["why"], e["day"] = (p["why"], p.get("day")) if p else ("said", None)    # no reason: someone said "we have it"
             if (d, row["title"]) not in e["days"]:
                 e["days"].append((d, row["title"]))
     listed = {r[0] for r in conn.execute("SELECT key FROM shopping_items WHERE status IN ('open','got')")}
     res = []
     for e in out.values():
         days_ = e.pop("days")
+        e["amount"] = _total(e.pop("amounts"))
         e["for"] = f"for {label(days_[0][0])}: {days_[0][1]}" if len(days_) == 1 else "for " + ", ".join(label(x) for x, _ in days_)
         e["on_list"] = e["key"] in listed
+        if e["missing"]:
+            e["why"] = e["day"] = None
         res.append(e)
     return sorted(res, key=lambda e: (not e["missing"], e["name"].lower()))
 
 
 def add_needed(conn, days: list[str], names: list[str]) -> int:
-    """Put the ticked ingredients on the shopping list, labeled with the dinners they're for."""
+    """Put the ticked ingredients on the shopping list with the week's amount, labeled with the dinners they're for."""
     wanted = {core.normalize_key(n) for n in names}
     n = 0
     for e in what_we_need(conn, days):
         if e["key"] in wanted and not e["on_list"]:
-            core.shop_add(conn, name=e["name"], qty_text=e["for"], source="dinner")
+            core.shop_add(conn, name=e["name"], qty_text=" · ".join(x for x in (e["amount"], e["for"]) if x), source="dinner")
             n += 1
     return n
 
@@ -467,7 +600,7 @@ def mark_made(conn, day: str, *, by: str | None = None, auto: bool = False) -> d
         return {"used": [], "cook_id": ev["id"] if ev else None}
     meal = core.get_family_meal(conn, row["meal_id"]) if row["meal_id"] else None
     ev = core.log_cooked(conn, row["title"], day=day, meal_id=row["meal_id"], plan_day=True, by=by, auto=auto)
-    used = [] if row["kind"] == "takeout" else take_ingredients(conn, ev["id"], day, meal)
+    used = [] if row["kind"] == "takeout" or not tracking(conn) else take_ingredients(conn, ev["id"], day, meal)
     conn.execute("UPDATE plan_days SET used_at=?, skipped_at=NULL WHERE day=?", (core.now(), day))
     sync_list(conn, day)                           # made: whatever the list still had for it isn't needed any more
     return {"used": used, "cook_id": ev["id"]}
@@ -485,7 +618,7 @@ def made_other(conn, *, meal_id: int | None = None, name: str | None = None, by:
         raise core.PantryError("say what you made")
     day = _day(day) if day else core.local_today()
     ev = core.log_cooked(conn, title, day=day, meal_id=meal["id"] if meal else None, by=by)
-    used = take_ingredients(conn, ev["id"], day, meal) if meal and meal["kind"] != "takeout" else []
+    used = take_ingredients(conn, ev["id"], day, meal) if meal and meal["kind"] != "takeout" and tracking(conn) else []
     return {"used": used, "cook_id": ev["id"]}
 
 
@@ -610,7 +743,10 @@ def cook_view(conn, cook_id: int) -> dict | None:
 
 
 def to_review(conn, now_local: datetime | None = None) -> dict | None:
-    """The latest dinner the 8 PM step marked made by itself that nobody has checked yet (last 3 days)."""
+    """The latest dinner the 8 PM step marked made by itself that nobody has checked yet (last 3 days). Only while the
+    pantry is tracked: otherwise there's nothing to check."""
+    if not tracking(conn):
+        return None
     today = (now_local or datetime.now(HOME_TZ)).date()
     r = conn.execute("SELECT * FROM meals_cooked WHERE auto=1 AND reviewed_at IS NULL AND undone_at IS NULL AND day>=? "
                      "ORDER BY day DESC, id DESC LIMIT 1", ((today - timedelta(days=3)).isoformat(),)).fetchone()
@@ -676,6 +812,24 @@ def mark_reminded(conn, day: str) -> None:
     conn.execute("UPDATE plan_days SET reminded_at=? WHERE day=?", (core.now(), day))
 
 
+THAW_WORDS = ("chicken", "beef", "pork", "turkey", "sausage", "steak", "shrimp", "fish", "salmon", "tilapia", "cod", "meatballs",
+              "ribs", "roast", "ground")
+NOT_THAWED = ("broth", "stock", "bouillon", "soup", "sauce", "gravy", "seasoning", "nugget", "pepper", "cinnamon", "ginger")
+
+
+def heads_up(conn, row: dict) -> str:
+    """The afternoon heads-up (pantry tracking off): 'With green beans. Take the chicken breasts out to thaw if
+    they're frozen.'"""
+    meal = core.get_family_meal(conn, row["meal_id"]) if row.get("meal_id") else None
+    sides = _sides(row)
+    out = [f"With {' and '.join(s['name'].lower() for s in sides)}."] if sides else []
+    meat = next((units.parse(i).rest for i in main_ingredients(meal) if any(w in i.lower() for w in THAW_WORDS)
+                 and not any(w in i.lower() for w in NOT_THAWED)), None)
+    if meat:
+        out.append(f"Take the {meat.lower()} out to thaw if it's frozen.")
+    return " ".join(out) or "Tap to see the plan."
+
+
 # ------------------------------------------- "make it easier" and "how was it?"
 
 EFFORT_RANK = {"easy": 0, "medium": 1, "hard": 2}
@@ -686,8 +840,9 @@ def _stars(likes) -> str:
 
 
 def easier_options(conn, day: str, limit: int = 3) -> dict:
-    """Ideas for a night Elizabeth wants to be easier: meals that take less effort than the planned one, that we have every
-    main ingredient for, liked best, not made lately or planned this week. If the pantry can't cover one, order out."""
+    """Ideas for a night Elizabeth wants to be easier: meals that take less effort than the planned one (and, while the
+    pantry is tracked, that we have every main ingredient for), liked best, not made lately or planned this week. If
+    nothing fits, order out."""
     day = _day(day)
     row = _row(conn, day)
     cur = core.get_family_meal(conn, row["meal_id"]) if row and row["meal_id"] else None
@@ -698,7 +853,7 @@ def easier_options(conn, day: str, limit: int = 3) -> dict:
     skip |= {r["name"].lower() for r in core.recent_cooked(conn, 7)}
     if row:
         skip.add(row["title"].lower())
-    home, places = [], []
+    home, places, pantry = [], [], tracking(conn)
     for m in core.list_family_meals(conn):
         if m["name"].lower() in skip:
             continue
@@ -709,17 +864,19 @@ def easier_options(conn, day: str, limit: int = 3) -> dict:
             continue
         rank = EFFORT_RANK.get(m["effort"], 1)
         ing = main_ingredients(m)
-        if rank > max(cur_rank - 1, 0) or not ing or not all(core.covered(conn, i) for i in ing):
+        if rank > max(cur_rank - 1, 0) or (pantry and (not ing or not all(core.covered(conn, i) for i in ing))):
             continue
         home.append((m["likes"] if m["likes"] is not None else 3.0, -rank, m))
     home.sort(key=lambda t: (-t[0], -t[1], t[2]["name"]))
     options = [{"meal_id": m["id"], "name": m["name"], "takeout": False, "effort": m["effort"], "likes": m["likes"],
-                "why": f"{(m['effort'] or 'medium').capitalize()} to make, {_stars(m['likes'])}, and we have everything for it"}
+                "why": f"{(m['effort'] or 'medium').capitalize()} to make, {_stars(m['likes'])}"
+                       + (", and we have everything for it" if pantry else "")}
                for _, _, m in home[:limit]]
     note = None
     if len(options) < limit:
         if not options:
-            note = "Nothing easy fits what's in the pantry right now, so here are places to order from."
+            note = ("Nothing easy fits what's in the pantry right now" if pantry else "Nothing on our list is easier than that")  \
+                + ", so here are places to order from."
         last = {}
         for m in places:                                                     # best liked first, then the one ordered from longest ago
             r1 = conn.execute("SELECT MAX(cooked_at) FROM meals_cooked WHERE name=? COLLATE NOCASE", (m["name"],)).fetchone()[0] or ""
@@ -781,9 +938,10 @@ def day_view(conn, day: str) -> dict:
     ev = day_cook(conn, day) if made else None
     used = cook_view(conn, ev["id"])["used"] if ev else []
     rated = conn.execute("SELECT rating FROM meal_ratings WHERE meal_id=? AND day=?", (row["meal_id"], day)).fetchone() if row and row["meal_id"] else None
-    sides = []
+    sides, pantry = [], tracking(conn)
     for sd in (_sides(row) if row and row["kind"] != "takeout" else []):
-        sides.append({**sd, "status": "have" if sd.get("have") else ("pantry" if core.covered(conn, sd["name"]) else "buy")})
+        likely = "pantry" if pantry else "likely"             # likely: always on hand, to use up or bought lately
+        sides.append({**sd, "status": "have" if sd.get("have") else (likely if _have(conn, sd["name"]) else "buy")})
     return {"day": day, "weekday": label(day), "plan": row, "have": have, "missing": missing, "swaps": swaps, "sides": sides,
             "ingredients": main_ingredients(meal), "made": made, "used": used,
             "cook_id": ev["id"] if ev else None, "auto": bool(ev and ev["auto"]), "reviewed": bool(ev and ev["reviewed_at"]),
@@ -809,19 +967,20 @@ def week(conn, days: list[str]) -> dict:
             titles.setdefault(d["plan"]["title"].lower(), []).append(d["weekday"])
     warnings += [f"{next(d['plan']['title'] for d in out if d['plan'] and d['plan']['title'].lower() == k)} is planned twice "
                  f"({', '.join(v)}). Change one so it isn't repeated." for k, v in titles.items() if len(v) > 1]
-    return {"days": out, "warnings": warnings, "fixed": fixed_days(conn), "to_rate": to_rate(conn), "to_review": to_review(conn)}
+    return {"days": out, "warnings": warnings, "fixed": fixed_days(conn), "to_rate": to_rate(conn), "to_review": to_review(conn),
+            "use_up": use_up(conn), "pantry": tracking(conn)}
 
 
 # ------------------------------------------------------------ planning
 
 def candidates(conn) -> list[dict]:
-    """Meals the planner may pick, with how much of each the pantry already covers."""
-    out = []
+    """Meals the planner may pick, with how much of each we already have (or probably have)."""
+    out, cache = [], {}
     for m in core.list_family_meals(conn):
         if m["kind"] not in COOKED_KINDS:
             continue
         ing = main_ingredients(m)
-        have = [i for i in ing if core.covered(conn, i)]
+        have = [i for i in ing if _have(conn, i, cache)]
         out.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "ingredients": ing, "have": have,
                     "likes": m["likes"], "effort": m["effort"],
                     "missing": [i for i in ing if i not in have], "coverage": len(have) / len(ing) if ing else 0.0})
@@ -853,6 +1012,7 @@ def _fixed_pick(conn, options: list[str]) -> str:
 def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict]) -> str:
     recent = core.recent_cooked(conn, 14)
     rules = list_rules(conn)
+    pantry, extra = tracking(conn), [u["name"] for u in use_up(conn)]
     lines = [
         "Plan family dinners. Pick ONLY from the MEALS list, using the exact name.",
         "",
@@ -860,7 +1020,10 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict])
         "ALREADY PLANNED THIS WEEK (don't repeat): " + ("; ".join(f"{label(d)}: {t}" for d, t in sorted(keep.items())) or "nothing"),
         "COOKED RECENTLY (avoid, except family favorites after 7 days): " + ("; ".join(f"{r['name']} ({r['cooked_at'][:10]})" for r in recent) or "nothing logged"),
         "",
-        "MEALS (have = main ingredients already in the pantry):",
+        "USE UP THIS WEEK (plan meals that use these, early in the week): " + (", ".join(extra) or "nothing"),
+        "",
+        "MEALS (have = main ingredients already in the pantry):" if pantry else
+        "MEALS (have = main ingredients we probably have: always on hand, bought this week, or to use up):",
     ]
     for c in cands:
         ing = f"have {len(c['have'])}/{len(c['ingredients'])}" + (f", missing: {', '.join(c['missing'])}" if c["missing"] else "") \
@@ -876,7 +1039,8 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict])
                   + (f"; has {r['swap_text']} instead" if r["swap_text"] else "") for r in rules]
     lines += [
         "",
-        "Rules: strongly prefer meals the pantry mostly covers. No meal twice in the week, ever. FAMILY FAVORITES (rated 4 or "
+        ("Rules: strongly prefer meals the pantry mostly covers. " if pantry else "Rules: ")
+        + "Plan the USE UP items first. No meal twice in the week, ever. FAMILY FAVORITES (rated 4 or "
         "5) should come up more often than other meals: pick them whenever they fit, and they may return after a week even if "
         "cooked recently. Avoid meals rated 2 or below. Vary it (not pasta every night; mix chicken, beef, pasta, soup). "
         "Breakfast for dinner at most once a week. Keep weeknights simple (easy or medium effort); save hard meals for the weekend.",
@@ -902,7 +1066,7 @@ def fallback_picks(todo: list[str], keep: dict[str, str], cands: list[dict], rec
             break
         used.add(choice["name"].lower())
         picks[d] = {"meal": choice["name"], "why": "A family favorite." if _taste(choice) > 0
-                    else "Uses what's in the pantry." if choice["coverage"] >= .5 else "A change of pace."}
+                    else "Uses what we have." if choice["coverage"] >= .5 else "A change of pace."}
     return picks
 
 
@@ -939,7 +1103,7 @@ def generate(conn, days: list[str], todo: list[str], planner=None) -> dict:
                         picks[d] = {"meal": by_name[name]["name"], "why": str(p.get("why") or "")[:200]}
                         used.add(name)
             except Exception as exc:                          # the plan still gets made
-                note = f"Ollie couldn't help just now ({str(exc)[:80]}), so these are picked from the pantry."
+                note = f"Ollie couldn't help just now ({str(exc)[:80]}), so these are picked from our favorites."
         left = [d for d in ai_days if d not in picks]
         if left:
             recent = {r["name"].lower() for r in core.recent_cooked(conn, 14)}
@@ -1025,11 +1189,15 @@ def main(argv: list[str]) -> int:
     if argv[1:2] == ["draft-ingredients"]:
         print("filled", draft_ingredients(conn, s), "meals")
         return 0
+    if argv[1:2] == ["pantry"] and argv[2:3] in (["on"], ["off"]):
+        set_setting(conn, "pantry_tracking", argv[2] == "on")
+        print("pantry tracking", "on" if tracking(conn) else "off")
+        return 0
     if argv[1:2] == ["seed-family"]:
         seed_family(conn)
         print(json.dumps({"people": [p["name"] for p in list_people(conn)], "rules": len(list_rules(conn))}))
         return 0
-    print("usage: python -m app.plan draft-ingredients | seed-family")
+    print("usage: python -m app.plan draft-ingredients | seed-family | pantry on|off")
     return 2
 
 

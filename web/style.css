@@ -303,3 +303,8 @@ details.earlier > summary { cursor: pointer; color: var(--muted); font-size: .9r
 .meal-pick:last-child { border-bottom: 0; }
 .meal-pick .grow { flex: 1; min-width: 0; }
 .meal-pick .sub { flex: none; width: auto; }
+
+/* Pantry tracking off: the Add and Pantry tabs hide (the button's display:flex would otherwise win over [hidden]). */
+nav#tabs button[hidden] { display: none; }
+.chips.use-up { align-items: center; margin: 6px 0 2px; }
+.chips.use-up .sub { margin-right: 2px; }

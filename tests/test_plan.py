@@ -430,7 +430,7 @@ def test_no_fitting_side_means_a_plain_one_to_buy_and_takeout_gets_none(conn):
 def test_picking_typing_and_removing_sides(conn):
     core.add_item(conn, name="Green beans", location="pantry")
     plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"])
-    assert "Green beans" in plan.side_options(conn)
+    assert "Green beans" in plan.side_options(conn)["options"]
     v = plan.add_side(conn, "2026-10-27", "Green beans")
     assert {s["name"] for s in v["sides"]} == {"Green beans"} or "Green beans" in {s["name"] for s in v["sides"]}
     v = plan.add_side(conn, "2026-10-27", "Grandma's rolls", have=True)                # not in the pantry, but we have them

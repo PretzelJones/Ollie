@@ -126,6 +126,10 @@ class NewSide(BaseModel):
     have: bool = False
 
 
+class Named(BaseModel):
+    name: str
+
+
 class NeedsAdd(BaseModel):
     days: list[str]
     names: list[str]
@@ -367,9 +371,11 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
         return {"ok": True}
 
     @app.get("/v1/config", dependencies=api)
-    def config():
+    @synced
+    def config(c=Depends(conn_dep)):
+        pantry = plan.tracking(c)
         return {"locations": list(LOCATIONS), "vision": settings.vision_backend, "max_photos_per_batch": settings.max_photos_per_batch,
-                "assistant": settings.assistant_name}
+                "assistant": settings.assistant_name, "pantry": pantry, "remind_at": settings.remind_at if pantry else settings.heads_up_at}
 
     @app.get("/v1/usage", dependencies=api)
     @synced
@@ -593,7 +599,40 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @app.get("/v1/plan/side-options", dependencies=api)
     @synced
     def side_options(c=Depends(conn_dep)):
-        return {"options": plan.side_options(c)}
+        return plan.side_options(c)
+
+    # What we probably have, with pantry tracking off: things always on hand, and extras to use up this week.
+    def kitchen(c):
+        return {"on_hand": plan.on_hand(c), "use_up": plan.use_up(c), "bought": plan.bought_lately(c)}
+
+    @app.get("/v1/kitchen", dependencies=api)
+    @synced
+    def get_kitchen(c=Depends(conn_dep)):
+        return kitchen(c)
+
+    @app.post("/v1/kitchen/on-hand", dependencies=api)
+    @synced
+    def add_on_hand(body: Named, c=Depends(conn_dep)):
+        plan.add_on_hand(c, body.name)
+        return kitchen(c)
+
+    @app.delete("/v1/kitchen/on-hand", dependencies=api)
+    @synced
+    def remove_on_hand(name: str, c=Depends(conn_dep)):
+        plan.remove_on_hand(c, name)
+        return kitchen(c)
+
+    @app.post("/v1/kitchen/use-up", dependencies=api)
+    @synced
+    def add_use_up(body: Named, c=Depends(conn_dep)):
+        plan.add_use_up(c, body.name)
+        return kitchen(c)
+
+    @app.delete("/v1/kitchen/use-up", dependencies=api)
+    @synced
+    def remove_use_up(name: str, c=Depends(conn_dep)):
+        plan.remove_use_up(c, name)
+        return kitchen(c)
 
     @app.post("/v1/plan/{day}/sides", dependencies=api)
     @synced

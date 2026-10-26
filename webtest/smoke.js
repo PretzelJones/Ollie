@@ -4,6 +4,7 @@ const { JSDOM } = require("jsdom");
 const BASE = process.env.BASE, TOKEN = process.env.TOKEN;
 const nextDaysNode = n => [...Array(n)].map((_, i) => new Date(Date.now() + i * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+const waitFor = async (fn, ms = 5000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await sleep(100); } return false; };
 const api = (p, o = {}) => fetch(BASE + "/v1" + p, { ...o, headers: { Authorization: "Bearer " + TOKEN, ...(o.headers || {}) } }).then(r => r.json());
 let failed = 0;
 const check = (ok, msg) => { console.log((ok ? "ok   " : "FAIL ") + msg); if (!ok) failed++; };
@@ -167,9 +168,15 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   click(picks()[0]); await sleep(200);
   check(/taco/i.test($("#daymeal").value) && $("#sheet .meal-list").hidden && /One of our meals/.test($("#sheet").textContent), "tapping one picks it");
   click([...w.document.querySelectorAll("#sheet button")].find(x => /Cancel/.test(x.textContent))); await sleep(200);
-  click(dayRows[1]); await sleep(800);
+  // a dinner at home (breakfast for dinner only gets fruit if there is some, so it may have no side)
+  const homeIds = new Set((await api("/meals")).meals.filter(m => m.kind === "home").map(m => m.id));
+  const wk = (await api("/plan?days=" + nextDaysNode(7).join(","))).days;
+  const homeIdx = wk.findIndex((d, i) => i > 0 && d.plan && homeIds.has(d.plan.meal_id));
+  $("#sheet").replaceChildren();                      // the last sheet's rows are still in the closed dialog: don't click those
+  click(dayRows[homeIdx]); await waitFor(() => !!$("#sheet .side-row"));
   check(/Sides/.test($("#sheet").textContent) && !!$("#sheet .side-row") && /\+ Add a side/.test($("#sheet").textContent), "every planned dinner has a suggested side in its sheet");
-  click([...w.document.querySelectorAll("#sheet button")].find(x => /\+ Add a side/.test(x.textContent))); await sleep(800);
+  click([...w.document.querySelectorAll("#sheet button")].find(x => /\+ Add a side/.test(x.textContent)));
+  await waitFor(() => /type a side/.test($("#sheet input[type=text]")?.placeholder || ""), 15000);
   check(/Add a side/.test($("#sheet").textContent) && !bad($("#sheet").textContent), "'+ Add a side' opens the side picker");
   const si = $("#sheet input[type=text]"); si.value = "Grandma's rolls"; si.dispatchEvent(new w.Event("input", { bubbles: true }));
   check(/Not listed\?/.test($("#sheet").textContent) && /We have it/.test($("#sheet").textContent), "a side that isn't in the pantry offers 'We have it' / 'Need to buy'");

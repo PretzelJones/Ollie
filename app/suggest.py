@@ -5,7 +5,7 @@ from __future__ import annotations
 import random
 import tempfile
 
-from . import core
+from . import core, plan
 from .claude import extract_json, run_claude
 from .config import Settings
 
@@ -33,8 +33,16 @@ def pantry_text(conn) -> str:
     return "\n".join(f"- {loc}: " + "; ".join(v) for loc, v in sorted(by_loc.items())) or "- (nothing recorded yet)"
 
 
+def have_text(conn) -> str:
+    """Pantry tracking off: what we probably have instead of a pantry list."""
+    parts = [("always on hand", plan.on_hand(conn)), ("to use up this week", [u["name"] for u in plan.use_up(conn)]),
+             ("bought in the last few days", [b["name"] for b in plan.bought_lately(conn)])]
+    return "\n".join(f"- {k}: " + "; ".join(v) for k, v in parts if v) or "- (nothing known: assume the basics only)"
+
+
 def build_context(conn, mood: str, exclude: list[str]) -> str:
-    pantry = pantry_text(conn)
+    tracked = plan.tracking(conn)
+    pantry = pantry_text(conn) if tracked else have_text(conn)
     meals = core.list_family_meals(conn)
     fam = {k: [m["name"] for m in meals if m["kind"] == k] for k in core.MEAL_KINDS}
     recent = core.recent_cooked(conn, 14)
@@ -42,7 +50,8 @@ def build_context(conn, mood: str, exclude: list[str]) -> str:
     lines = [
         MOOD_NOTES.get(mood, MOOD_NOTES["normal"]),
         "",
-        "PANTRY (what is in the house; the list may be incomplete):", pantry,
+        "PANTRY (what is in the house; the list may be incomplete):" if tracked else
+        "WHAT WE PROBABLY HAVE (no full pantry list is kept, so this is a guess):", pantry,
         "",
         "FAMILY MEALS they already like and make: " + "; ".join(fam["home"] + fam["breakfast_dinner"]) if fam["home"] or fam["breakfast_dinner"] else "FAMILY MEALS: none recorded yet.",
         "TAKEOUT favorites: " + "; ".join(fam["takeout"]) if fam["takeout"] else "",
@@ -57,8 +66,12 @@ def build_context(conn, mood: str, exclude: list[str]) -> str:
             lines.append(f"{label}: " + "; ".join(texts))
     lines += [
         "",
-        "Rules: prefer the family's own meals, especially ones they can make from what is in the pantry. A new idea is fine only if it is simple "
-        "and uses mostly pantry items. Only list an ingredient under 'have' if it appears in the PANTRY list; otherwise put it under 'missing'. "
+        ("Rules: prefer the family's own meals, especially ones they can make from what is in the pantry. A new idea is fine only if it is simple "
+         "and uses mostly pantry items. Only list an ingredient under 'have' if it appears in the PANTRY list; otherwise put it under 'missing'. "
+         if tracked else
+         "Rules: prefer the family's own meals, and ones that use the things to use up. A new idea is fine only if it is simple. Only list "
+         "an ingredient under 'have' if it appears under WHAT WE PROBABLY HAVE; otherwise put it under 'missing'. ")
+        + 
         "If you are unsure an ingredient is safe for the allergies listed, leave the meal out. Keep descriptions to one short sentence.",
         'Reply as {"suggestions":[{"name":str,"why":str,"minutes":int,"have":[str],"missing":[str],"takeout":bool}]}.',
     ]

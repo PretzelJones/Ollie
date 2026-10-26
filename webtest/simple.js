@@ -1,0 +1,100 @@
+// The web app with pantry tracking off (run.sh turns it off after smoke.js): three tabs, the week's checklist with
+// amounts and reasons, "What we keep", usual sides, and a shopping trip with no "put it away" step.
+require("fake-indexeddb/auto");
+const { JSDOM } = require("jsdom");
+const BASE = process.env.BASE, TOKEN = process.env.TOKEN;
+const nextDaysNode = n => [...Array(n)].map((_, i) => new Date(Date.now() + i * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const waitFor = async (fn, ms = 5000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await sleep(100); } return false; };
+const api = (p, o = {}) => fetch(BASE + "/v1" + p, { ...o, headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json", ...(o.headers || {}) } }).then(r => r.json());
+let failed = 0;
+const check = (ok, msg) => { console.log((ok ? "ok   " : "FAIL ") + msg); if (!ok) failed++; };
+const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
+
+(async () => {
+  const cfg = await api("/config");
+  check(cfg.pantry === false, "server says pantry tracking is off");
+  // two dinners that both want ground beef, and rice kept on hand
+  const meals = (await api("/meals")).meals, byName = n => meals.find(m => m.name === n);
+  await api(`/meals/${byName("Tacos").id}`, { method: "PATCH", body: JSON.stringify({ ingredients: ["2 lb ground beef", "taco shells", "rice"] }) });
+  await api(`/meals/${byName("Cheeseburgers and Fries").id}`, { method: "PATCH", body: JSON.stringify({ ingredients: ["1 lb ground beef", "hamburger buns"] }) });
+  const days = nextDaysNode(7);
+  for (const d of days) await fetch(`${BASE}/v1/plan/${d}`, { method: "DELETE", headers: { Authorization: "Bearer " + TOKEN } });
+  await api(`/plan/${days[1]}`, { method: "PUT", body: JSON.stringify({ meal_id: byName("Tacos").id }) });
+  await api(`/plan/${days[2]}`, { method: "PUT", body: JSON.stringify({ meal_id: byName("Cheeseburgers and Fries").id }) });
+  await api("/kitchen/on-hand", { method: "POST", body: JSON.stringify({ name: "Rice" }) });
+  for (const i of (await api("/list")).open) await fetch(`${BASE}/v1/list/${i.id}`, { method: "DELETE", headers: { Authorization: "Bearer " + TOKEN } });
+
+  const dom = await JSDOM.fromURL(BASE + "/", {
+    runScripts: "dangerously", resources: "usable", pretendToBeVisual: true,
+    beforeParse(w) {
+      w.fetch = (u, o) => fetch(new URL(u, BASE).href, o);
+      w.indexedDB = indexedDB; w.IDBKeyRange = IDBKeyRange;
+      w.localStorage.setItem("token", JSON.stringify(TOKEN));
+      w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
+      w.HTMLDialogElement.prototype.close = function () { this.removeAttribute("open"); };
+      w.confirm = () => true; w.scrollTo = () => {};
+    },
+  });
+  const w = dom.window, $ = s => w.document.querySelector(s), view = () => $("#view").textContent, sheet = () => $("#sheet").textContent;
+  const click = el => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
+  const btn = (t, root = w.document) => [...root.querySelectorAll("button")].find(b => b.textContent.includes(t));
+  const tab = n => click($(`#tabs button[data-tab="${n}"]`));
+  await sleep(1500);
+
+  const shown = [...w.document.querySelectorAll("#tabs button")].filter(b => !b.hidden).map(b => b.textContent.trim());
+  check(shown.join() === "Dinner,List,Ollie", `three tabs: ${shown.join(", ")}`);
+  check(/This week/.test(view()) && !/marked at 8 PM/.test(view()) && !bad(view()), "Dinner shows the week cleanly");
+
+  click(btn("What we need this week")); await waitFor(() => !!$("#sheet .need-row"));
+  check(/Untick anything we already have/.test(sheet()), "the checklist says to untick what we have");
+  const beef = [...w.document.querySelectorAll("#sheet .need-row")].find(r => /ground beef/.test(r.textContent));
+  check(beef && /3 lb/.test(beef.textContent) && /for /.test(beef.textContent), "ground beef for both dinners is added up to 3 lb");
+  const rice = [...w.document.querySelectorAll("#sheet .need-row")].find(r => /^rice/i.test(r.querySelector(".name").textContent));
+  check(rice && /Always have/.test(rice.textContent) && !rice.querySelector("input").checked, "rice is under Probably have, marked Always have, not ticked");
+
+  click(btn("Things we always have")); await sleep(800);
+  check(/What we keep/.test(sheet()) && /Always on hand/.test(sheet()) && /Use up this week/.test(sheet()), "'Things we always have' opens What we keep");
+  const add = [...w.document.querySelectorAll("#sheet input")][1];
+  add.value = "Ground beef"; click(btn("Add", $("#sheet").querySelectorAll(".row")[2])); await sleep(800);
+  check((await api("/kitchen")).use_up.some(u => u.name === "Ground beef"), "Use up this week takes ground beef");
+  click(btn("‹ Back")); await waitFor(() => /Using up/.test(sheet()));
+  const beef2 = [...w.document.querySelectorAll("#sheet .need-row")].find(r => /ground beef/.test(r.textContent));
+  check(beef2 && /Using up/.test(beef2.textContent), "back on the checklist, ground beef now says Using up");
+  await api("/kitchen/use-up?name=Ground%20beef", { method: "DELETE" });
+
+  // add the ticked ones
+  $("#sheet").removeAttribute("open"); await sleep(200); click(btn("What we need this week")); await waitFor(() => !!btn("to the shopping list", $("#sheet")));
+  click(btn("to the shopping list")); await sleep(1000);
+  const L = await api("/list");
+  const line = L.open.find(i => i.name === "ground beef");
+  check(line && /^3 lb · for /.test(line.qty_text) && !L.open.some(i => /^rice$/i.test(i.name)), `the list gets 3 lb of ground beef and no rice (${line && line.qty_text})`);
+
+  // a side: usual sides to pick from
+  await sleep(300);
+  click([...w.document.querySelectorAll("#view .dayrow")][1]); await waitFor(() => /Sides/.test(sheet()));
+  check(/Sides/.test(sheet()) && !/We made it/.test(sheet()), "the day sheet shows Sides");
+  click(btn("+ Add a side")); await waitFor(() => /Usual sides/.test(sheet()));
+  check(/Usual sides/.test(sheet()) && /Mashed potatoes/.test(sheet()) && /Search or type a side/.test($("#sheet input").placeholder), "the side picker offers the usual sides");
+  $("#sheet").removeAttribute("open");
+
+  // Meals & family has What we keep
+  click(btn("Meals & family")); await waitFor(() => !!btn("What we keep", $("#sheet")));
+  check(!!btn("What we keep", $("#sheet")), "Meals & family has What we keep");
+  click(btn("Done", $("#sheet"))); await sleep(300);
+
+  // shopping: tick, Done shopping, no put-away sheet
+  tab("list"); await sleep(1200);
+  const box = [...w.document.querySelectorAll("#view .rowx input[type=checkbox]")].find(c => /ground beef/.test(c.getAttribute("aria-label")));
+  box.dispatchEvent(new w.Event("change", { bubbles: true })); await sleep(1000);
+  click(btn("Done shopping")); await sleep(1000);
+  check(!$("#sheet").hasAttribute("open") && !/Put it away/.test(sheet()), "Done shopping finishes the trip without a put-away step");
+  const k = await api("/kitchen");
+  check(k.bought.some(b => b.name === "ground beef"), "what was bought shows under Bought lately");
+
+  tab("chat"); await sleep(1200);
+  check(/Ask about dinner, the plan or the list/.test(view()) || /dinner or the list/.test($("#view textarea").placeholder), "the chat talks about dinner and the list, not the pantry");
+
+  console.log(failed ? `${failed} FAILED` : "all passed");
+  process.exit(failed ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });
