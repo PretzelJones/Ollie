@@ -89,8 +89,9 @@ RECEIPT_PROMPT = (
 
 RECIPE_PROMPT = (
     "These photos show one recipe (a recipe card, a cookbook page or a screenshot). Read it and reply with ONLY a JSON "
-    'object: {{"name": str, "kind": "home|breakfast_dinner|dessert", "ingredients": [str], "unsure": str|null}}. '
-    "kind: dessert for sweets and baking, breakfast_dinner for breakfast foods, else home. ingredients: one line per "
+    'object: {{"name": str, "kind": "home|breakfast_dinner|dessert|side", "ingredients": [str], "unsure": str|null}}. '
+    "kind: dessert for sweets and baking, breakfast_dinner for breakfast foods, side for a side dish (vegetables, potatoes, "
+    "rice, rolls, salads served with a main dish), else home. ingredients: one line per "
     "ingredient as AMOUNT UNIT FOOD with the plain generic food name and no preparation words: '2 1/4 cups flour', "
     "'1 cup butter', '2 eggs', '1 tsp baking soda', '2 cups chocolate chips', '1 box spaghetti'. Keep the recipe's own "
     "amounts and units. Leave out water. If a word is unreadable, put your best reading and say so in unsure."
@@ -165,7 +166,7 @@ def parse_recipe(text: str) -> dict:
     data = json.loads(text[start:end + 1])
     if not isinstance(data, dict) or not str(data.get("name") or "").strip():
         raise ValueError("couldn't find a recipe in the photo")
-    kind = data.get("kind") if data.get("kind") in ("home", "breakfast_dinner", "dessert") else "home"
+    kind = data.get("kind") if data.get("kind") in ("home", "breakfast_dinner", "dessert", "side") else "home"
     ing = [str(x) for x in data.get("ingredients") or [] if str(x).strip()]
     return {"name": str(data["name"]).strip()[:120], "kind": kind, "ingredients": ing[:25],
             "unsure": str(data.get("unsure") or "")[:200] or None}

@@ -74,13 +74,14 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   await sleep(300);
   click([...w.document.querySelectorAll("#view .dayrow")][1]); await waitFor(() => /Sides/.test(sheet()));
   check(/Sides/.test(sheet()) && !/We made it/.test(sheet()), "the day sheet shows Sides");
-  click(btn("+ Add a side")); await waitFor(() => /Usual sides/.test(sheet()));
-  check(/Usual sides/.test(sheet()) && /Mashed potatoes/.test(sheet()) && /Search or type a side/.test($("#sheet input").placeholder), "the side picker offers the usual sides");
+  click(btn("More sides…")); await waitFor(() => /Other ideas/.test(sheet()));
+  check(/Other ideas/.test(sheet()) && /Mashed potatoes/.test(sheet()) && /Search or type a side/.test($("#sheet input").placeholder), "the side picker offers other ideas");
   $("#sheet").removeAttribute("open");
 
   // Meals & family has What we keep
   click(btn("Meals & family")); await waitFor(() => !!btn("What we keep", $("#sheet")));
   check(!!btn("What we keep", $("#sheet")), "Meals & family has What we keep");
+  check(/Our sides \(\d+\)/.test(sheet()), "Meals & family has Our sides, apart from Our meals");
   check(/Planning rules \(0\)/.test(sheet()) && /Just tell Ollie/.test(sheet()), "Meals & family has Planning rules, with how to add one");
   click(btn("Done", $("#sheet"))); await sleep(300);
   const rule = await api("/plan-rules", { method: "POST", body: JSON.stringify({ text: "Sundays: 4 or 5 stars, hard to make", days: [6], min_stars: 4, effort: ["hard"] }) });

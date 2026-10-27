@@ -346,3 +346,7 @@ body[data-view="chat"] .composer { position: static; padding: 8px 0 10px; }
 .msgmenu { gap: 8px; }
 .msgmenu .icon-btn { border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--ink); }
 .msgmenu .icon-btn.danger { color: var(--bad, #c0392b); }
+
+/* Sides on a day: one-tap ideas, then "More sides…" */
+.side-ideas { margin: 4px 0 8px; }
+.usual-sides { margin-top: 14px; }

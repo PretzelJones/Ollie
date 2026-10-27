@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS meals_cooked (
 CREATE TABLE IF NOT EXISTS family_meals (
     id    INTEGER PRIMARY KEY,
     name  TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    kind  TEXT NOT NULL DEFAULT 'home',     -- home, breakfast_dinner, dessert, takeout
+    kind  TEXT NOT NULL DEFAULT 'home',     -- home, breakfast_dinner, dessert, takeout, side
     notes TEXT
 );
 

@@ -186,17 +186,24 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   const wk = (await api("/plan?days=" + nextDaysNode(7).join(","))).days;
   const homeIdx = wk.findIndex((d, i) => i > 0 && d.plan && homeIds.has(d.plan.meal_id));
   $("#sheet").replaceChildren();                      // the last sheet's rows are still in the closed dialog: don't click those
-  click(dayRows[homeIdx]); await waitFor(() => !!$("#sheet .side-row"));
-  check(/Sides/.test($("#sheet").textContent) && !!$("#sheet .side-row") && /\+ Add a side/.test($("#sheet").textContent), "every planned dinner has a suggested side in its sheet");
-  click([...w.document.querySelectorAll("#sheet button")].find(x => /\+ Add a side/.test(x.textContent)));
+  click(dayRows[homeIdx]); await waitFor(() => /Sides/.test(sheetText()));
+  const chipsOf = () => [...w.document.querySelectorAll("#sheet .side-ideas button")];
+  check(!$("#sheet .side-row") && chipsOf().length >= 3 && /learns what goes with/.test(sheetText()) && !!sbtn("More sides…"),
+    `a dinner has no side until Ollie learns one, just ideas (${chipsOf().map(c => c.textContent).join(", ")})`);
+  const sideIdea = chipsOf()[0].textContent.replace("+ ", "");
+  click(chipsOf()[0]); await waitFor(() => !!$("#sheet .side-row"));
+  check($("#sheet .side-row") && $("#sheet .side-row").textContent.includes(sideIdea), `tapping an idea adds it (${sideIdea})`);
+  click(sbtn("More sides…"));
   await waitFor(() => /type a side/.test($("#sheet input[type=text]")?.placeholder || ""), 15000);
-  check(/Add a side/.test($("#sheet").textContent) && !bad($("#sheet").textContent), "'+ Add a side' opens the side picker");
+  check(/Add a side/.test($("#sheet").textContent) && !bad($("#sheet").textContent), "'More sides…' opens the side picker");
   const si = $("#sheet input[type=text]"); si.value = "Grandma's rolls"; si.dispatchEvent(new w.Event("input", { bubbles: true }));
-  check(/Not listed\?/.test($("#sheet").textContent) && /We have it/.test($("#sheet").textContent), "a side that isn't in the pantry offers 'We have it' / 'Need to buy'");
+  check(/Not listed\?/.test($("#sheet").textContent) && /We have it/.test($("#sheet").textContent) && $("#keepside")?.checked, "a side that isn't listed offers 'We have it' / 'Need to buy', saved to our sides");
   click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "We have it")); await sleep(1000);
   check(/Grandma's rolls/.test($("#sheet").textContent) && /We have it/.test($("#sheet").textContent), "it's added to the day, marked as one we have");
+  check((await api("/meals")).meals.some(m => m.name === "Grandma's rolls" && m.kind === "side"), "and kept in our sides");
   click([...w.document.querySelectorAll("#sheet button")].find(x => (x.getAttribute("aria-label") || "") === "Take off Grandma's rolls")); await sleep(900);
-  check(!/Grandma's rolls/.test($("#sheet").textContent), "and can be taken off again");
+  check(![...w.document.querySelectorAll("#sheet .side-row")].some(r => /Grandma's rolls/.test(r.textContent)) && /\+ Grandma's rolls/.test($("#sheet .side-ideas").textContent),
+    "and can be taken off again (it stays an idea: it's one of our sides)");
   click(sbtn("Clear this night")); await waitFor(() => /Nothing planned yet/.test(sheetText()));
   check(/Let Ollie pick/.test(sheetText()) && !!$("#sheet .picker-box") && picks().length >= 10, "'Clear this night' empties it, and an empty night opens on Let Ollie pick and our meals");
   click(sbtn("Done")); await waitFor(() => /Not planned/.test(view()));
@@ -217,7 +224,7 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   await api("/items", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Test Tomato Sauce", location: "pantry", qty_num: 4, qty_unit: "lb" }) });
   await api("/meals", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: "Sauce Night", kind: "home", ingredients: ["3 pounds tomato sauce"] }) });
   const sm = (await api("/meals")).meals.find(m => m.name === "Sauce Night");
-  const todayStr = (await api("/plan?days=" + new Date(Date.now()).toISOString().slice(0, 10))).days[0]?.day;
+  const todayStr = nextDaysNode(1)[0];                  // home time, not UTC (after 8 PM it is already tomorrow in UTC)
   await api(`/plan/${todayStr}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ meal_id: sm.id }) });
   tab("pantry"); await sleep(300); tab("dinner"); await sleep(1000);
   click([...w.document.querySelectorAll("#view .dayrow")][0]); await sleep(800);

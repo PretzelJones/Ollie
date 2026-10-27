@@ -82,18 +82,18 @@ def test_making_dinner_leaves_the_pantry_alone_and_nothing_waits_to_be_checked(c
     assert plan.day_view(conn, today)["made"]
 
 
-def test_sides_come_from_what_we_keep_or_the_usual_ones(conn):
+def test_side_ideas_come_from_what_we_keep_or_the_usual_ones(conn):
     plan.add_on_hand(conn, "Mashed potatoes")
-    v = plan.set_day(conn, days_from_today(4)[3], meal_id=meal(conn, "Cheeseburgers and Fries"))
-    assert v["sides"][0]["name"] in plan.SIDE_FALLBACK                         # a vegetable, not the potatoes we always have
     plan.add_on_hand(conn, "Broccoli")
     d = days_from_today(2)[1]
     v = plan.set_day(conn, d, meal_id=meal(conn, "Tacos"))
-    assert [(s["name"], s["status"]) for s in v["sides"]] == [("Broccoli", "likely")]
+    assert v["sides"] == [] and v["side_ideas"][0] == "Broccoli"
     opts = plan.side_options(conn)
     assert opts["have"] == ["Broccoli", "Mashed potatoes"] and "Green beans" in opts["options"] and opts["options"][0] == "Broccoli"
     v = plan.add_side(conn, d, "Corn")
     assert next(s for s in v["sides"] if s["name"] == "Corn")["status"] == "buy"
+    v = plan.add_side(conn, d, "Broccoli")
+    assert next(s for s in v["sides"] if s["name"] == "Broccoli")["status"] == "likely"
 
 
 def test_use_up_and_on_hand_lists(conn):

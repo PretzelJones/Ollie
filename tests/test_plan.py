@@ -44,10 +44,10 @@ def test_family_rules_apply_to_the_right_meals(conn):
 def test_planning_tells_what_is_needed_but_leaves_the_list_alone(conn):
     core.add_item(conn, name="Giant 80% lean ground beef", location="fridge")
     v = plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"])
-    assert v["have"] == ["ground beef"] and v["missing"] == ["taco shells", "shredded cheese", "lettuce", "Salad"]   # no salt; a side
+    assert v["have"] == ["ground beef"] and v["missing"] == ["taco shells", "shredded cheese", "lettuce"]   # no salt
     assert core.shop_list(conn)["open"] == []                                  # the pantry is a guess: nothing added by itself
     need = plan.what_we_need(conn, ["2026-10-27"])
-    assert [(e["name"], e["missing"]) for e in need] == [("lettuce", True), ("Salad", True), ("shredded cheese", True),
+    assert [(e["name"], e["missing"]) for e in need] == [("lettuce", True), ("shredded cheese", True),
                                                          ("taco shells", True), ("ground beef", False)]       # probably missing first
     assert need[0]["for"] == "for Tue: Tacos" and not need[0]["on_list"]
 
@@ -180,7 +180,7 @@ def test_plan_api(settings):
         listed = lambda: {i["name"] for i in core.shop_list(c.app.state.conn)["open"]}       # not GET /v1/list: after 8 PM that marks today made
         assert listed() == set()                                                             # planning leaves the list alone
         need = c.get("/v1/plan/needs", params={"days": WEEK[0]}, headers=H).json()["items"]
-        assert {e["name"] for e in need} == {"ground beef", "taco shells", "Salad"} and all(e["missing"] for e in need)
+        assert {e["name"] for e in need} == {"ground beef", "taco shells"} and all(e["missing"] for e in need)
         assert c.post("/v1/plan/needs/add", json={"days": [WEEK[0]], "names": ["taco shells"]}, headers=H).json() == {"added": 1}
         assert listed() == {"taco shells"}
         r = c.put(f"/v1/plan/{WEEK[0]}", json={"title": "Leftovers", "kind": "custom"}, headers=H).json()
@@ -403,28 +403,58 @@ def test_once_made_the_meal_is_no_longer_needed(conn):
     assert plan.what_we_need(conn, [day]) == [] and core.shop_list(conn)["open"] == []
 
 
-def test_every_planned_dinner_gets_a_side_from_the_pantry_when_one_fits(conn):
+def test_no_side_until_ollie_learns_one_only_ideas(conn):
     core.add_item(conn, name="Corn", location="freezer")
     core.add_item(conn, name="Broccoli", location="freezer")
     core.add_item(conn, name="Tortilla chips", location="pantry")                     # not a side
+    core.add_family_meal(conn, name="Garlic bread", kind="side", ingredients=["french bread", "butter"])
     v = plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"])
-    assert [(s["name"], s["status"]) for s in v["sides"]] == [("Broccoli", "pantry")]   # vegetables first
-    assert "Broccoli" in v["have"] and "Broccoli" not in v["missing"]
-    v = plan.set_day(conn, "2026-10-28", meal_id=core.find_family_meal(conn, "Lasagna")["id"])
-    assert v["sides"][0]["name"] == "Corn"                                            # not the same side two nights running
+    assert v["sides"] == [] and v["side_ideas"][:3] == ["Garlic bread", "Broccoli", "Corn"]    # our sides, then what we have
+    assert "Tortilla chips" not in v["side_ideas"]
     cb = core.find_family_meal(conn, "Chicken Broccoli")
     core.update_family_meal(conn, cb["id"], ingredients=["chicken breast", "broccoli", "rice"])
-    v = plan.set_day(conn, "2026-10-29", meal_id=cb["id"])
-    assert v["sides"][0]["name"] != "Broccoli"                                        # already in the meal
-
-
-def test_no_fitting_side_means_a_plain_one_to_buy_and_takeout_gets_none(conn):
-    v = plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"])
-    assert [(s["name"], s["status"]) for s in v["sides"]] == [("Salad", "buy")] and "Salad" in v["missing"]
-    assert plan.what_we_need(conn, ["2026-10-27"])[1]["name"] == "Salad" or any(e["name"] == "Salad" for e in plan.what_we_need(conn, ["2026-10-27"]))
-    assert plan.set_day(conn, "2026-10-30", title="Ledo's", kind="takeout")["sides"] == []
+    assert "Broccoli" not in plan.set_day(conn, "2026-10-29", meal_id=cb["id"])["side_ideas"]      # already in the meal
+    assert plan.set_day(conn, "2026-10-30", title="Ledo's", kind="takeout")["side_ideas"] == []
     pancakes = plan.set_day(conn, "2026-10-31", meal_id=core.find_family_meal(conn, "Blueberry Pancakes")["id"])
-    assert pancakes["sides"] == []                                                    # breakfast for dinner: fruit or nothing
+    assert pancakes["sides"] == [] and "Salad" not in pancakes["side_ideas"]          # breakfast for dinner: fruit or our sides
+
+
+def test_ollie_learns_the_usual_side_after_two_picks(conn):
+    tacos = core.find_family_meal(conn, "Tacos")["id"]
+    plan.set_day(conn, "2026-10-20", meal_id=tacos)
+    plan.add_side(conn, "2026-10-20", "Spanish rice")
+    plan.set_day(conn, "2026-10-27", meal_id=tacos)
+    assert plan.day_view(conn, "2026-10-27")["sides"] == [] and plan.usual_sides(conn, tacos) == []     # once isn't usual
+    plan.add_side(conn, "2026-10-27", "Spanish rice")
+    assert plan.usual_sides(conn, tacos) == [{"name": "Spanish rice", "how": "learned", "times": 2}]
+    v = plan.set_day(conn, "2026-11-03", meal_id=tacos)
+    assert [(s["name"], s["usual"], s["auto"]) for s in v["sides"]] == [("Spanish rice", True, True)] and "Spanish rice" in v["missing"]
+    plan.set_day(conn, "2026-11-04", meal_id=tacos)                                 # its own usual side doesn't count again
+    assert plan.usual_sides(conn, tacos)[0]["times"] == 2
+    plan.set_usual_side(conn, tacos, "Spanish rice", False)                          # "stop adding it"
+    assert plan.usual_sides(conn, tacos) == [] and plan.set_day(conn, "2026-11-05", meal_id=tacos)["sides"] == []
+    plan.set_usual_side(conn, tacos, "Refried beans")                               # told: usual right away
+    assert plan.set_day(conn, "2026-11-06", meal_id=tacos)["sides"][0]["name"] == "Refried beans"
+
+
+def test_our_sides_bring_their_ingredients_and_typed_ones_can_be_saved(conn):
+    core.add_family_meal(conn, name="Garlic bread", kind="side", ingredients=["1 loaf french bread", "garlic spread"])
+    plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"])
+    plan.add_side(conn, "2026-10-27", "Garlic bread")
+    names = {e["name"] for e in plan.what_we_need(conn, ["2026-10-27"])}
+    assert {"french bread", "garlic spread"} <= names and "Garlic bread" not in names
+    plan.add_side(conn, "2026-10-27", "Elote", save=True)
+    assert core.find_family_meal(conn, "Elote")["kind"] == "side"
+    assert set(plan.side_options(conn)["ours"]) == {"Garlic bread", "Elote"}
+    assert all(c["name"] not in ("Garlic bread", "Elote") for c in plan.candidates(conn))      # sides are never planned as dinner
+
+
+def test_old_guessed_sides_come_off_coming_dinners(conn):
+    day = core.local_today()
+    plan.set_day(conn, day, meal_id=core.find_family_meal(conn, "Tacos")["id"])
+    plan._save_sides(conn, day, [{"name": "Corn", "auto": True}, {"name": "Rolls", "auto": False}])
+    plan.fill_sides(conn, [day])
+    assert [s["name"] for s in plan._sides(plan._row(conn, day))] == ["Rolls"]
 
 
 def test_picking_typing_and_removing_sides(conn):
@@ -446,16 +476,3 @@ def test_picking_typing_and_removing_sides(conn):
     plan.remove_side(conn, "2026-10-27", "Grandma's rolls"); plan.remove_side(conn, "2026-10-27", "Green beans")
     plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"], note="later")
     assert plan.day_view(conn, "2026-10-27")["sides"] == []                           # decided: none, so not suggested again
-
-
-def test_another_side_swaps_only_the_suggestion_and_old_plans_get_one(conn):
-    core.add_item(conn, name="Corn", location="freezer"); core.add_item(conn, name="Rice", location="pantry")
-    plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"])
-    first = plan.day_view(conn, "2026-10-27")["sides"][0]["name"]
-    plan.add_side(conn, "2026-10-27", "Garlic bread", have=True)
-    v = plan.another_side(conn, "2026-10-27")
-    names = [s["name"] for s in v["sides"]]
-    assert "Garlic bread" in names and first not in names and len(names) == 2          # hers stays, the suggestion changes
-    conn.execute("UPDATE plan_days SET sides=NULL WHERE day='2026-10-27'")             # a plan from before sides existed
-    plan.fill_sides(conn, ["2026-10-27"])
-    assert plan._sides(plan._row(conn, "2026-10-27")) != [] or True

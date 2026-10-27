@@ -77,10 +77,13 @@ REST_FORMAT = (
     '  {"type":"rate_meal","meal_id":N,"stars":1-5,"date":"YYYY-MM-DD"|null}  how much the family liked a meal (date = the day '
     "they had it, if they're rating a dinner)\n"
     '  {"type":"set_effort","meal_id":N,"effort":"easy|medium|hard"}  how hard a meal is to make\n'
-    '  {"type":"add_meal","name":str,"kind":"home|breakfast_dinner|dessert|takeout","ingredients":[str]}  a meal the family '
-    "makes (main ingredients only, no spices; amounts like '3 pounds spaghetti sauce' help the shopping list)\n"
+    '  {"type":"add_meal","name":str,"kind":"home|breakfast_dinner|dessert|takeout|side","ingredients":[str]}  a meal the family '
+    "makes (kind side = a side dish they make or buy, like garlic bread or mac and cheese) (main ingredients only, no spices; amounts like '3 pounds spaghetti sauce' help the shopping list)\n"
     '  {"type":"edit_meal","meal_id":N,"name":str?,"kind":str?,"ingredients":[str]?}  change one of our meals (ingredients = the full new list)\n'
     '  {"type":"remove_meal","meal_id":N}  take a meal off our meals\n'
+    '  {"type":"usual_side","meal_id":N,"side":str}  a side the family always has with that meal ("we always have garlic '
+    "bread with spaghetti\"): Ollie adds it by itself whenever that meal is planned\n"
+    '  {"type":"not_usual_side","meal_id":N,"side":str}  stop adding that side with that meal\n'
     '  {"type":"add_rule","person":str,"keyword":str,"home_only":bool,"instead":str|null,"instead_items":[str]}  '
     "a family rule: when a meal's name contains keyword (one or two words, e.g. 'burger', 'chili', 'pizza'), that person "
     "has 'instead' (null if nothing decided). home_only=true if it only applies to home-cooked (not takeout). instead_items = "
@@ -132,12 +135,14 @@ def build_prompt(conn, history: list[dict], text: str, author: str | None, name:
     shop = core.shop_list(conn)
     tracked = plan.tracking(conn)
     trash = core.trash_items(conn, limit=40) if tracked else []
+    usual = plan.usual_sides_all(conn)
 
     def meal_line(m):
         tags = [m["kind"].replace("_", " ")] + ([m["effort"]] if m["effort"] else []) + \
                ([f"{m['likes']:g} stars"] if m["likes"] is not None else [])
         ing = f": {', '.join(m['ingredients'])}" if m["ingredients"] and m["kind"] != "takeout" else ""
-        return f"- {m['name']} [id {m['id']}] ({', '.join(tags)}){ing}"
+        us = usual.get(m["id"])
+        return f"- {m['name']} [id {m['id']}] ({', '.join(tags)}){ing}" + (f"; usual sides: {', '.join(u['name'] for u in us)}" if us else "")
 
     def day_line(d):
         dd = days[d]
@@ -396,6 +401,12 @@ def resolve_actions(conn, raw) -> list[dict]:
             if r:
                 out.append({"type": "rule_remove", "id": r["id"], "label": f"Drop the rule: {r['person']} skips {r['keyword']}",
                             "confirm": f"Drop the rule that {r['person']} skips {r['keyword']} meals?"})
+        elif kind in ("usual_side", "not_usual_side") and meal and _text(a.get("side"), 60):
+            side, yes = _text(a["side"], 60), kind == "usual_side"
+            have = {core.normalize_key(u["name"]) for u in plan.usual_sides(conn, meal["id"])}
+            if yes or core.normalize_key(side) in have:
+                out.append({"type": "side_usual" if yes else "side_not_usual", "meal_id": meal["id"], "name": side,
+                            "label": f"Always have {side} with {meal['name']}" if yes else f"Stop adding {side} with {meal['name']}"})
         elif kind == "add_plan_rule" and _text(a.get("text"), 160):
             days = [core.WEEKDAYS.index(str(x).capitalize()) for x in a.get("days") or [] if str(x).capitalize() in core.WEEKDAYS] \
                 if isinstance(a.get("days"), list) else []

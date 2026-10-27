@@ -312,7 +312,7 @@ def needs(conn, row: dict | None) -> tuple[list[str], list[str], list[dict]]:
     swaps = swaps_for(conn, row["title"], kind)
     sides = [] if row["kind"] == "takeout" else _sides(row)
     wanted = ([] if row["kind"] == "takeout" else main_ingredients(meal)) + [i for s in swaps for i in s["swap_items"]] \
-        + [s["name"] for s in sides if not s.get("have")]
+        + [i for s in sides if not s.get("have") for i in side_ingredients(conn, s["name"])]
     known = [s["name"] for s in sides if s.get("have")]              # "we have it" (not tracked in the pantry)
     if row.get("used_at"):                           # already cooked: nothing left to buy for it
         return wanted + known, [], swaps
@@ -365,17 +365,120 @@ def _food_we_have(conn) -> list[str]:
     return on_hand(conn) + [u["name"] for u in use_up(conn)] + [b["name"] for b in bought_lately(conn)]
 
 
+def our_sides(conn) -> list[dict]:
+    """The side dishes the family keeps in Our meals (kind 'side'), the ones picked most often first."""
+    picks: dict[str, int] = {}
+    for r in conn.execute("SELECT sides FROM plan_days WHERE sides IS NOT NULL AND sides != '[]'"):
+        for sd in _sides(dict(r)):
+            if not sd.get("auto"):
+                k = core.normalize_key(sd["name"])
+                picks[k] = picks.get(k, 0) + 1
+    ours = [m for m in core.list_family_meals(conn) if m["kind"] == "side"]
+    return sorted(ours, key=lambda m: (-picks.get(core.normalize_key(m["name"]), 0), m["name"].lower()))
+
+
+def side_ingredients(conn, name: str) -> list[str]:
+    """What a side needs from the store: its ingredients when it's one of our sides and has them, else just its name."""
+    m = core.find_family_meal(conn, name)
+    return (main_ingredients(m) or [name]) if m and m["kind"] == "side" else [name]
+
+
 def side_options(conn) -> dict:
-    """What the side picker offers: sides we have (or probably have), vegetables first, then (tracking off) the usual
-    sides to pick from. {"options": [...], "have": [...]}"""
+    """What the side picker offers: our sides first, then sides we have (or probably have), vegetables first, then
+    (tracking off) the common sides. {"options": [...], "have": [...], "ours": [...]}"""
+    ours = [m["name"] for m in our_sides(conn)]
+    seen = {n.lower() for n in ours}
     out = {}
     for n in _food_we_have(conn):
         r = _side_rank(n, SIDE_WORDS + FRUIT_WORDS)
-        if r is not None and n.lower() not in out:
+        if r is not None and n.lower() not in out and n.lower() not in seen:
             out[n.lower()] = (r, n)
     have = [n for _, n in sorted(out.values())]
-    common = [] if tracking(conn) else [s for s in COMMON_SIDES if s.lower() not in out]
-    return {"options": have + common, "have": have}
+    common = [] if tracking(conn) else [s for s in COMMON_SIDES if s.lower() not in out and s.lower() not in seen]
+    return {"options": ours + have + common, "have": have, "ours": ours}
+
+
+# Ollie learns which sides go with which dinner: a side picked by hand with the same meal LEARN_AFTER times (or one
+# the family told Ollie about) is added by itself from then on. Until then a dinner gets no side, only ideas.
+LEARN_AFTER = 2
+
+
+def usual_sides_all(conn) -> dict[int, list[dict]]:
+    """{meal_id: [{name, how: 'told'|'learned', times}]}, at most 3 a meal. Told ones come first; ones the family said
+    aren't usual are never learned."""
+    counts: dict[int, dict[str, tuple[str, set]]] = {}
+    for r in conn.execute("SELECT meal_id, day, sides FROM plan_days WHERE meal_id IS NOT NULL AND sides IS NOT NULL AND sides != '[]'"):
+        for sd in _sides(dict(r)):
+            if not sd.get("auto"):
+                e = counts.setdefault(r["meal_id"], {}).setdefault(core.normalize_key(sd["name"]), (sd["name"], set()))
+                e[1].add(r["day"])
+    told = get_setting(conn, "usual_sides", {})
+    out = {}
+    for mid in set(counts) | {int(k) for k in told}:
+        cfg, seen = told.get(str(mid), {}), counts.get(mid, {})
+        no = {core.normalize_key(n) for n in cfg.get("no", [])}
+        res = [{"name": n, "how": "told", "times": len(seen.get(core.normalize_key(n), ("", set()))[1])} for n in cfg.get("yes", [])]
+        skip = {core.normalize_key(x["name"]) for x in res} | no
+        res += [{"name": n, "how": "learned", "times": len(ds)}
+                for k, (n, ds) in sorted(seen.items(), key=lambda kv: -len(kv[1][1])) if len(ds) >= LEARN_AFTER and k not in skip]
+        if res:
+            out[mid] = res[:3]
+    return out
+
+
+def usual_sides(conn, meal_id: int | None) -> list[dict]:
+    return usual_sides_all(conn).get(meal_id, []) if meal_id else []
+
+
+def set_usual_side(conn, meal_id: int, name: str, usual: bool = True) -> list[dict]:
+    """The family says a side always goes with this meal (usual=True), or that it doesn't (False: never learned)."""
+    if core.get_family_meal(conn, meal_id) is None:
+        raise core.PantryError("no such meal")
+    name = core._clean_name(name)[:60]
+    if not name:
+        raise core.PantryError("say which side")
+    told = get_setting(conn, "usual_sides", {})
+    cfg = told.setdefault(str(meal_id), {"yes": [], "no": []})
+    k = core.normalize_key(name)
+    for key in ("yes", "no"):
+        cfg[key] = [n for n in cfg.get(key, []) if core.normalize_key(n) != k]
+    cfg["yes" if usual else "no"].append(name)
+    set_setting(conn, "usual_sides", told)
+    return usual_sides(conn, meal_id)
+
+
+def suggest_sides(conn, day: str) -> list[dict]:
+    """The sides a planned dinner gets by itself: its usual ones, once Ollie knows them. None before that."""
+    row = _row(conn, day)
+    if row is None or row["kind"] != "meal":
+        return []
+    return [{"name": u["name"], "auto": True, "usual": True} for u in usual_sides(conn, row["meal_id"])]
+
+
+def side_ideas(conn, day: str, limit: int = 6) -> list[str]:
+    """One-tap ideas under Sides: our sides, then what we (probably) have that fits, then the plain ones. Not what the
+    meal already has, not what's on the day, and nearby nights' sides go last."""
+    row = _row(conn, day)
+    if row is None or row["kind"] != "meal":
+        return []
+    meal = core.get_family_meal(conn, row["meal_id"]) if row["meal_id"] else None
+    breakfast = bool(meal and meal["kind"] == "breakfast_dinner")
+    lines = (meal or {}).get("ingredients", [])
+    on_day = {core.normalize_key(s["name"]) for s in _sides(row)}
+    d0 = date.fromisoformat(day)
+    nearby = {core.normalize_key(s["name"]) for r in conn.execute("SELECT * FROM plan_days WHERE day!=? AND day BETWEEN ? AND ?",
+              (day, (d0 - timedelta(days=3)).isoformat(), (d0 + timedelta(days=3)).isoformat())) for s in _sides(dict(r))}
+    words = FRUIT_WORDS if breakfast else SIDE_WORDS
+    have = sorted((r, n) for n in _food_we_have(conn) if (r := _side_rank(n, words)) is not None)
+    pool = [m["name"] for m in our_sides(conn)] + [n for _, n in have] + ([] if breakfast else list(SIDE_FALLBACK))
+    out, seen = [], set(on_day)
+    for n in pool:
+        k = core.normalize_key(n)
+        if k in seen or any(core.ingredient_matches(l, n) for l in lines):
+            continue
+        seen.add(k)
+        out.append(n)
+    return sorted(out, key=lambda n: core.normalize_key(n) in nearby)[:limit]
 
 
 def suggest_side(conn, day: str, exclude: set[str] | None = None) -> dict | None:
@@ -410,13 +513,16 @@ def suggest_side(conn, day: str, exclude: set[str] | None = None) -> dict | None
     return {"name": pick, "auto": True} if pick else None
 
 
-def add_side(conn, day: str, name: str, have: bool = False) -> dict:
-    """A side picked or typed for a day. have=True: "we have it" even though the pantry doesn't show it."""
+def add_side(conn, day: str, name: str, have: bool = False, save: bool = False) -> dict:
+    """A side picked or typed for a day. have=True: "we have it" even though the pantry doesn't show it. save=True:
+    also keep it in our sides. Picking one by hand is how Ollie learns the usual sides."""
     day = _day(day)
     row = _row(conn, day)
     if row is None:
         raise core.PantryError("pick the meal first")
     name = core._clean_name(name)[:60]
+    if save and name and not core.find_family_meal(conn, name):
+        core.add_family_meal(conn, name=name, kind="side")
     sides = [s for s in _sides(row) if core.normalize_key(s["name"]) != core.normalize_key(name)]
     sides.append({"name": name, "have": True if have else None, "auto": False})
     _save_sides(conn, day, sides)
@@ -565,7 +671,8 @@ def set_day(conn, day: str, *, meal_id: int | None = None, title: str | None = N
                  "ON CONFLICT(day) DO UPDATE SET meal_id=excluded.meal_id, title=excluded.title, kind=excluded.kind, "
                  "note=excluded.note, why=excluded.why, updated_at=excluded.updated_at, skipped_at=NULL",
                  (day, meal["id"] if meal else None, title, kind, core._note(note), (why or None) and why[:200], core.now()))
-    # Sides: a new meal drops the suggested side (sides someone picked stay); a dinner nobody has decided on gets one.
+    # Sides: a new meal drops the suggested sides (sides someone picked stay); a dinner nobody has decided on gets its
+    # usual sides, once Ollie has learned them.
     changed = before is None or before["title"].lower() != title.lower()
     sides = _sides(before)
     if changed:
@@ -574,20 +681,22 @@ def set_day(conn, day: str, *, meal_id: int | None = None, title: str | None = N
         sides = []
     _save_sides(conn, day, sides)
     if kind == "meal" and not sides and (changed or before.get("sides") is None):
-        s = suggest_side(conn, day)
-        if s:
-            _save_sides(conn, day, [s])
+        _save_sides(conn, day, suggest_sides(conn, day))
     sync_list(conn, day)
     return day_view(conn, day)
 
 
 def fill_sides(conn, days: list[str]) -> None:
-    """Dinners planned before sides existed (or never decided) get a suggested side the first time they're looked at."""
+    """Coming dinners never decided get their usual sides; a guessed side from before Ollie learned (2026-10-26: no
+    side until it knows) is taken off."""
     for d in days:
         r = _row(conn, d)
-        if r and r["kind"] == "meal" and r.get("sides") is None and not r.get("used_at") and d >= core.local_today():
-            s = suggest_side(conn, d)
-            _save_sides(conn, d, [s] if s else [])
+        if not r or r["kind"] != "meal" or r.get("used_at") or d < core.local_today():
+            continue
+        old = _sides(r)
+        kept = [x for x in old if not x.get("auto") or x.get("usual")]
+        if r.get("sides") is None or len(kept) != len(old):
+            _save_sides(conn, d, kept or suggest_sides(conn, d))
 
 
 def clear_day(conn, day: str) -> bool:
@@ -1003,7 +1112,9 @@ def day_view(conn, day: str) -> dict:
     for sd in (_sides(row) if row and row["kind"] != "takeout" else []):
         likely = "pantry" if pantry else "likely"             # likely: always on hand, to use up or bought lately
         sides.append({**sd, "status": "have" if sd.get("have") else (likely if _have(conn, sd["name"]) else "buy")})
+    ideas = side_ideas(conn, day) if row and row["kind"] == "meal" and not made else []
     return {"day": day, "weekday": label(day), "plan": row, "have": have, "missing": missing, "swaps": swaps, "sides": sides,
+            "side_ideas": ideas,
             "ingredients": main_ingredients(meal), "made": made, "used": used,
             "cook_id": ev["id"] if ev else None, "auto": bool(ev and ev["auto"]), "reviewed": bool(ev and ev["reviewed_at"]),
             "made_by": ev["made_by"] if ev else None, "skipped": bool(row and row.get("skipped_at")),

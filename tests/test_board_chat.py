@@ -237,7 +237,9 @@ def test_chat_sees_and_changes_sides(conn):
     from app import plan
     from datetime import date, timedelta
     d1, d2 = (date.today() + timedelta(days=1)).isoformat(), (date.today() + timedelta(days=2)).isoformat()
-    plan.set_day(conn, d1, meal_id=core.add_family_meal(conn, name="Tacos", ingredients=["taco shells"])["id"])
+    tacos = core.add_family_meal(conn, name="Tacos", ingredients=["taco shells"])["id"]
+    plan.set_day(conn, d1, meal_id=tacos)
+    plan.add_side(conn, d1, "Salad")
     acts = chat.resolve_actions(conn, [{"type": "add_side", "date": d1, "name": "Garlic bread", "have": True},
                                        {"type": "add_side", "date": d2, "name": "Corn"},          # nothing planned that day
                                        {"type": "remove_side", "date": d1, "name": "Salad"},
@@ -245,6 +247,13 @@ def test_chat_sees_and_changes_sides(conn):
     assert [a["type"] for a in acts] == ["side_add", "side_remove"] and acts[0]["have"] is True
     plan.add_side(conn, d1, "Garlic bread", have=True)
     assert "Tacos with Salad and Garlic bread" in chat.build_prompt(conn, [], "hi", "Sean")
+    plan.set_usual_side(conn, tacos, "Spanish rice")
+    assert "usual sides: Spanish rice" in chat.build_prompt(conn, [], "hi", "Sean")
+    acts = chat.resolve_actions(conn, [{"type": "usual_side", "meal_id": tacos, "side": "Refried beans"},
+                                       {"type": "not_usual_side", "meal_id": tacos, "side": "Spanish rice"},
+                                       {"type": "not_usual_side", "meal_id": tacos, "side": "Caviar"}])          # not usual: dropped
+    assert [(a["type"], a["label"]) for a in acts] == [("side_usual", "Always have Refried beans with Tacos"),
+                                                       ("side_not_usual", "Stop adding Spanish rice with Tacos")]
 
 
 def test_clearing_an_older_message_takes_the_answers_right_after_it(conn):

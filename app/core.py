@@ -700,7 +700,7 @@ def discard_batch(conn, batch_id: int) -> bool:
 
 # ----------------------------------------------- family meals and tastes
 
-MEAL_KINDS = ("home", "breakfast_dinner", "dessert", "takeout")
+MEAL_KINDS = ("home", "breakfast_dinner", "dessert", "takeout", "side")
 PREF_KINDS = ("like", "avoid", "allergy", "note")
 
 

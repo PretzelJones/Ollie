@@ -300,7 +300,7 @@ async function madeElseSheet() {
   let meals = [];
   try { meals = (await api("/meals")).meals.filter(m => m.kind !== "takeout"); } catch { /* typing still works */ }
   const sel = h("select", { "aria-label": "What you made" }, h("option", { value: "" }, "Pick one of our recipes…"),
-    Object.entries(MEAL_KINDS).filter(([k]) => k !== "takeout").map(([k, label]) => h("optgroup", { label },
+    Object.entries(MEAL_KINDS).filter(([k]) => k !== "takeout" && k !== "side").map(([k, label]) => h("optgroup", { label },
       meals.filter(m => m.kind === k).map(m => h("option", { value: m.id }, m.name)))));
   const typed = h("input", { type: "text", placeholder: "Or type it, e.g. Banana bread", "aria-label": "What you made" });
   const go = async body => {
@@ -379,7 +379,7 @@ function dayName(day, i) {
   const d = new Date(day + "T12:00:00");
   return i === 0 ? "Today" : i === 1 ? "Tomorrow" : d.toLocaleDateString([], { weekday: "short" }) + " " + d.getDate();
 }
-const MEAL_KINDS = { home: "Dinners at home", breakfast_dinner: "Breakfast for dinner", dessert: "Desserts", takeout: "Takeout" };
+const MEAL_KINDS = { home: "Dinners at home", breakfast_dinner: "Breakfast for dinner", dessert: "Desserts", takeout: "Takeout", side: "Sides" };
 
 function swapLines(d) {
   const skip = d.swaps.filter(s => !s.swap_text).map(s => s.person);
@@ -704,49 +704,54 @@ async function kitchenSheet(back) {
 const sidesLine = d => d.sides && d.sides.length ? "with " + d.sides.map(x => x.name.toLowerCase()).join(" and ") : null;
 const SIDE_STATUS = { pantry: "In the pantry", have: "We have it", likely: "Probably have", buy: "Need to buy" };
 
-/* Sides on a day: what's planned (with where it comes from), swap the suggestion, add one. */
+/* Sides on a day: what's planned (the usual ones Ollie added by itself say so), one-tap ideas, or pick from the list.
+   Every side picked by hand teaches Ollie what goes with this meal. */
 function sidesBlock(d, W, days, i, go) {
   const again = r => daySheet(r, W, days, i, go);
   const call = async (path, opts) => { try { again(await api(`/plan/${d.day}/${path}`, opts)); } catch (e) { toast(e.message); } };
-  const hasSuggestion = d.sides.some(x => x.auto);
+  const ideas = d.side_ideas || [];
   return h("div", { class: "sides" },
     h("div", { class: "sec-title" }, "Sides"),
     d.sides.length ? d.sides.map(sd => h("div", { class: "rowx side-row" },
-      h("span", { class: "name" }, sd.name, h("span", { class: "sub" }, (sd.auto ? "Suggested · " : "") + SIDE_STATUS[sd.status])),
+      h("span", { class: "name" }, sd.name, h("span", { class: "sub" }, (sd.usual ? `Usual with ${d.plan.title} · ` : sd.auto ? "Suggested · " : "") + SIDE_STATUS[sd.status])),
       h("button", { class: "reg-x", "aria-label": "Take off " + sd.name, onclick: () => call(`sides?name=${encodeURIComponent(sd.name)}`, { method: "DELETE" }) }, "✕")))
-      : h("p", { class: "sub wrap", style: "margin:2px 0 6px" }, "No side yet."),
-    h("div", { class: "row side-btns" },
-      h("button", { class: "grow", onclick: () => sideSheet(d, W, days, i, go) }, "+ Add a side"),
-      hasSuggestion || !d.sides.length ? h("button", { class: "grow", onclick: () => call("sides/another", { method: "POST" }) }, d.sides.length ? "Try another" : "Suggest one") : null));
+      : h("p", { class: "sub wrap", style: "margin:2px 0 6px" }, d.plan.meal_id ? `No side yet. Pick one and ${assistant.name} learns what goes with ${d.plan.title}.` : "No side yet."),
+    ideas.length ? h("div", { class: "chips side-ideas" }, ideas.map(n => h("button", { class: "chip small", "aria-label": "Add " + n,
+      onclick: () => call("sides", { method: "POST", body: { name: n } }) }, "+ " + n))) : null,
+    h("button", { class: "side-more", style: "width:100%", onclick: () => sideSheet(d, W, days, i, go) }, "More sides…"));
 }
 
 /* Pick a side: tap one from the pantry, or type one that isn't listed and say whether we have it. */
 async function sideSheet(d, W, days, i, go) {
   const sheet = $("#sheet");
   let options = [], haveSet = new Set();
-  try { const r = await api("/plan/side-options"); options = r.options; haveSet = new Set((r.have || []).map(x => x.toLowerCase())); } catch { /* typing still works */ }
+  let ourSet = new Set();
+  try { const r = await api("/plan/side-options"); options = r.options; haveSet = new Set((r.have || []).map(x => x.toLowerCase())); ourSet = new Set((r.ours || []).map(x => x.toLowerCase())); } catch { /* typing still works */ }
+  const keep = h("input", { type: "checkbox", id: "keepside", checked: true });
   const input = h("input", { type: "text", placeholder: state.pantry ? "Search the pantry or type a side" : "Search or type a side", "aria-label": "Side", autocomplete: "off", enterkeyhint: "search" });
   const results = h("div", {}), typed = h("div", {});
   const back = r => daySheet(r || d, W, days, i, go);
-  const add = async (name, have) => {
-    try { back(await api(`/plan/${d.day}/sides`, { method: "POST", body: { name, have } })); } catch (e) { toast(e.message); }
+  const add = async (name, have, save = false) => {
+    try { back(await api(`/plan/${d.day}/sides`, { method: "POST", body: { name, have, save } })); } catch (e) { toast(e.message); }
   };
   const taken = new Set(d.sides.map(x => x.name.toLowerCase()));
   const draw = () => {
     const q = input.value.trim().toLowerCase();
     const shown = options.filter(o => !taken.has(o.toLowerCase()) && (!q || o.toLowerCase().includes(q)));
     const pick = o => h("button", { class: "action-row", onclick: () => add(o, false) }, h("span", { class: "grow" }, o), h("span", { class: "chev", "aria-hidden": "true" }, "+"));
-    const mine = shown.filter(o => haveSet.has(o.toLowerCase())), usual = shown.filter(o => !haveSet.has(o.toLowerCase()));
-    fill(results, state.pantry ? (shown.length ? [h("div", { class: "sec-title", style: "margin-top:12px" }, q ? "In the pantry" : "From the pantry"), shown.slice(0, 40).map(pick)] : null)
-      : [mine.length ? [h("div", { class: "sec-title", style: "margin-top:12px" }, "We probably have"), mine.slice(0, 20).map(pick)] : null,
-         usual.length ? [h("div", { class: "sec-title", style: "margin-top:12px" }, "Usual sides"), usual.slice(0, 30).map(pick)] : null]);
+    const ours = shown.filter(o => ourSet.has(o.toLowerCase())), rest = shown.filter(o => !ourSet.has(o.toLowerCase()));
+    const mine = rest.filter(o => haveSet.has(o.toLowerCase())), usual = rest.filter(o => !haveSet.has(o.toLowerCase()));
+    const sec = (title, list, n) => list.length ? [h("div", { class: "sec-title", style: "margin-top:12px" }, title), list.slice(0, n).map(pick)] : null;
+    fill(results, sec("Our sides", ours, 30), state.pantry ? sec(q ? "In the pantry" : "From the pantry", rest, 40)
+      : [sec("We probably have", mine, 20), sec("Other ideas", usual, 30)]);
     const exact = options.some(o => o.toLowerCase() === q);
     fill(typed, q && !exact ? h("div", { class: "card", style: "margin-top:12px" },
       h("div", { style: "font-weight:600" }, `Not listed? Add “${input.value.trim()}”`),
       h("p", { class: "sub wrap", style: "margin:2px 0 10px" }, "Is it something we already have?"),
       h("div", { class: "row side-choice" },
-        h("button", { class: "primary grow", onclick: () => add(input.value.trim(), true) }, "We have it"),
-        h("button", { class: "grow", onclick: () => add(input.value.trim(), false) }, "Need to buy"))) : null);
+        h("button", { class: "primary grow", onclick: () => add(input.value.trim(), true, keep.checked) }, "We have it"),
+        h("button", { class: "grow", onclick: () => add(input.value.trim(), false, keep.checked) }, "Need to buy")),
+      h("label", { class: "rowx", style: "border:0;margin-top:6px" }, keep, h("span", { class: "name" }, "Save it to our sides"))) : null);
   };
   input.addEventListener("input", draw); draw();
   fill(sheet, h("div", { class: "row" }, h("button", { class: "back-link", onclick: () => back() }, "‹ Back"), h("h2", { class: "grow", style: "margin:0;text-align:center" }, "Add a side")),
@@ -877,7 +882,7 @@ function pickSheet(d, W, days, i, go, meals) {
 /* Search our meals (grouped, tap one), or type your own: "Use “Leftovers”", optionally saved to our meals.
    onPick(body for PUT /plan/{day}, name). Typing only redraws the results, so the box keeps the keyboard. */
 function mealPicker(meals, onPick) {
-  const dinners = meals.filter(m => m.kind !== "dessert");
+  const dinners = meals.filter(m => m.kind !== "dessert" && m.kind !== "side");
   const box = h("input", { type: "text", class: "picker-box", placeholder: "Search or type your own", "aria-label": "Search our meals or type your own",
     autocomplete: "off", enterkeyhint: "done" });
   const list = h("div", { class: "meal-list picker" }), custom = h("div", {});
@@ -933,6 +938,18 @@ async function easierSheet(d, i, W, days, go) {
       h("button", { onclick: () => sheet.close() }, "Cancel")));
 }
 
+/* A dinner's usual sides: learned (picked with it twice) or told. ✕ stops adding one; typing one adds it now. */
+function usualSides(m) {
+  const box = h("input", { type: "text", placeholder: "e.g. Garlic bread", "aria-label": "A usual side" });
+  const redo = async (p, opts) => { try { m.usual_sides = (await api(`/meals/${m.id}/usual-sides${p}`, opts)).usual_sides; mealSheet(m); } catch (e) { toast(e.message); } };
+  return h("div", { class: "card usual-sides" }, h("div", { class: "sec-title" }, "Usual sides"),
+    (m.usual_sides || []).length ? m.usual_sides.map(u => h("div", { class: "rowx" },
+      h("span", { class: "name" }, u.name, h("span", { class: "sub" }, u.how === "told" ? "You told " + assistant.name : `Learned · picked ${u.times} times`)),
+      h("button", { class: "reg-x", "aria-label": "Stop adding " + u.name, onclick: () => redo(`?name=${encodeURIComponent(u.name)}`, { method: "DELETE" }) }, "✕")))
+      : h("p", { class: "sub wrap", style: "margin:2px 0 6px" }, `None yet. Pick the same side with ${m.name} twice and ${assistant.name} adds it from then on.`),
+    h("div", { class: "row" }, h("div", { class: "grow" }, box), h("button", { onclick: () => { if (box.value.trim()) redo("", { method: "POST", body: { name: box.value.trim() } }); } }, "Add")));
+}
+
 function mealSheet(m) {
   const sheet = $("#sheet");
   const name = h("input", { type: "text", value: m.name });
@@ -941,15 +958,16 @@ function mealSheet(m) {
   ing.value = m.ingredients.join("\n");
   const effort = h("select", { "aria-label": "How hard is it to make" }, [["", "Not set"], ["easy", "Easy"], ["medium", "Medium"], ["hard", "Hard"]].map(([v, t]) => h("option", { value: v, selected: (m.effort || "") === v }, t)));
   const likes = h("select", { "aria-label": "How much the family likes it" }, [["", "Leave as is"], ["1", "★ 1"], ["2", "★★ 2"], ["3", "★★★ 3"], ["4", "★★★★ 4"], ["5", "★★★★★ 5"], ["0", "Clear my rating"]].map(([v, t]) => h("option", { value: v }, t)));
-  fill(sheet, h("h2", { style: "margin-top:0" }, "Edit meal"),
+  fill(sheet, h("h2", { style: "margin-top:0" }, m.kind === "side" ? "Edit side" : "Edit meal"),
     h("label", {}, "Name"), name, h("label", {}, "Kind"), kind,
-    m.kind === "takeout" ? null : [h("label", {}, "How hard is it to make?"), effort],
+    m.kind === "takeout" || m.kind === "side" ? null : [h("label", {}, "How hard is it to make?"), effort],
     h("label", {}, m.likes != null ? `Family rating: ${m.likes} stars from ${m.rated} rating${m.rated === 1 ? "" : "s"}. Add your own:` : "Family rating (not rated yet)"), likes,
     m.kind === "takeout" ? null : [h("label", {}, "Main ingredients (no spices)"), ing],
+    m.kind === "home" || m.kind === "breakfast_dinner" ? usualSides(m) : null,
     h("div", { class: "row", style: "margin-top:16px" },
       h("button", { class: "primary grow", onclick: async () => {
         const body = { name: name.value, kind: kind.value };
-        if (m.kind !== "takeout") body.effort = effort.value;
+        if (m.kind !== "takeout" && m.kind !== "side") body.effort = effort.value;
         if (likes.value !== "") body.likes = Number(likes.value);
         if (m.kind !== "takeout") body.ingredients = ing.value.split(/\n|,/).map(x => x.trim()).filter(Boolean);
         try { await api(`/meals/${m.id}`, { method: "PATCH", body }); backToMeals(); } catch (e) { toast(e.message); } } }, "Save"),
@@ -982,13 +1000,32 @@ function planRulesCard(rules, del) {
     h("button", { style: "width:100%;margin-top:10px", onclick: tell }, "Tell Ollie a rule"));
 }
 
+/* Our sides: kept apart from the dinners. Each can have its own ingredients (they go on "What we need" when the side
+   is planned); without them the side's name goes on the list. */
+function sidesCard(sides) {
+  const name = h("input", { type: "text", placeholder: "e.g. Garlic bread", "aria-label": "Side name" });
+  const ing = h("textarea", { rows: 2, placeholder: "Ingredients, one per line (optional)", "aria-label": "Side ingredients" });
+  return h("details", { class: "card" }, h("summary", {}, `Our sides (${sides.length})`),
+    sides.length ? sides.map(m => h("div", { class: "rowx", style: "cursor:pointer", onclick: () => mealSheet(m) },
+      h("span", { class: "name" }, m.name, h("span", { class: "sub" }, m.ingredients.length ? m.ingredients.join(", ") : "Bought as is")),
+      h("span", { class: "chev", "aria-hidden": "true" }, "›")))
+      : h("p", { class: "muted" }, "None yet. Add the sides you usually make or buy, or save one while picking a side for a dinner."),
+    h("h2", {}, "Add a side"), name, ing,
+    h("button", { class: "primary", style: "width:100%;margin-top:8px", onclick: async () => {
+      if (!name.value.trim()) return;
+      const ingredients = ing.value.split(/\n|,/).map(x => x.trim()).filter(Boolean);
+      try { await api("/meals", { method: "POST", body: { name: name.value, kind: "side", ingredients } }); toast("Added"); renderDinner(); } catch (e) { toast(e.message); } } }, "Add side"));
+}
+
 async function familySection() {
   let meals = [], fam = { people: [], rules: [], plan_rules: [] };
   try { [meals, fam] = [(await api("/meals")).meals, await api("/family")]; } catch { return null; }
   const mealName = h("input", { type: "text", placeholder: "New meal name", "aria-label": "Meal name" });
   const mealIng = h("textarea", { rows: 3, placeholder: "Main ingredients, one per line (optional)", "aria-label": "Main ingredients" });
-  const mealKind = h("select", { "aria-label": "Kind of meal" }, Object.entries(MEAL_KINDS).map(([k, v]) => h("option", { value: k }, v)));
+  const mealKind = h("select", { "aria-label": "Kind of meal" }, Object.entries(MEAL_KINDS).filter(([k]) => k !== "side").map(([k, v]) => h("option", { value: k }, v)));
   const del = (url) => async () => { try { await api(url, { method: "DELETE" }); renderDinner(); } catch (e) { toast(e.message); } };
+  const sides = meals.filter(m => m.kind === "side");
+  meals = meals.filter(m => m.kind !== "side");
   const noIng = meals.filter(m => m.kind !== "takeout" && !m.ingredients.length);
   const noEffort = meals.filter(m => (m.kind === "home" || m.kind === "breakfast_dinner") && !m.effort);
   // rule form
@@ -1027,7 +1064,7 @@ async function familySection() {
       noEffort.length ? h("div", { class: "note", style: "margin:8px 0" }, `${noEffort.length} meal${noEffort.length > 1 ? "s have" : " has"} no effort rating yet. `,
         h("button", { class: "linkish", onclick: async () => {
           try { await api("/meals/draft-effort", { method: "POST" }); toast("Working on it. Check back in a minute.", 4000); } catch (e) { toast(e.message); } } }, "Let Ollie guess")) : null,
-      Object.keys(MEAL_KINDS).map(k => [h("h2", {}, MEAL_KINDS[k]), meals.filter(m => m.kind === k).map(m =>
+      Object.keys(MEAL_KINDS).filter(k => k !== "side").map(k => [h("h2", {}, MEAL_KINDS[k]), meals.filter(m => m.kind === k).map(m =>
         h("div", { class: "rowx", style: "cursor:pointer", onclick: () => mealSheet(m) },
           h("span", { class: "name" }, m.name, h("span", { class: "sub" }, [m.effort ? m.effort[0].toUpperCase() + m.effort.slice(1) : null, m.likes != null ? "★ " + m.likes : null,
             k === "takeout" ? null : (m.ingredients.length ? m.ingredients.join(", ") : "No ingredients yet")].filter(Boolean).join(" · "))),
@@ -1039,6 +1076,7 @@ async function familySection() {
         if (!mealName.value.trim()) return;
         const ingredients = mealKind.value === "takeout" ? [] : mealIng.value.split(/\n|,/).map(x => x.trim()).filter(Boolean);
         try { await api("/meals", { method: "POST", body: { name: mealName.value, kind: mealKind.value, ingredients } }); toast("Added"); renderDinner(); } catch (e) { toast(e.message); } } }, "Add meal")),
+    sidesCard(sides),
   ];
 }
 
@@ -1149,6 +1187,8 @@ async function runAction(m, n) {
     rule_add: () => post("/rules", { person: a.person, keyword: a.keyword, home_only: a.home_only, swap_text: a.swap_text, swap_items: a.swap_items }),
     rule_remove: () => api(`/rules/${a.id}`, { method: "DELETE" }),
     plan_rule_add: () => post("/plan-rules", a.rule),
+    side_usual: () => post(`/meals/${a.meal_id}/usual-sides`, { name: a.name }),
+    side_not_usual: () => api(`/meals/${a.meal_id}/usual-sides?name=${encodeURIComponent(a.name)}`, { method: "DELETE" }),
     plan_rule_remove: () => api(`/plan-rules/${a.id}`, { method: "DELETE" }),
     meal_add: () => post("/meals", { name: a.name, kind: a.kind, ingredients: a.ingredients }),
     meal_edit: () => api(`/meals/${a.meal_id}`, { method: "PATCH", body: a.changes }),

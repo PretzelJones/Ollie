@@ -135,6 +135,7 @@ class NewPlanRule(BaseModel):
 class NewSide(BaseModel):
     name: str
     have: bool = False
+    save: bool = False
 
 
 class Named(BaseModel):
@@ -468,7 +469,18 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @app.get("/v1/meals", dependencies=api)
     @synced
     def meals(c=Depends(conn_dep)):
-        return {"meals": core.list_family_meals(c)}
+        usual = plan.usual_sides_all(c)
+        return {"meals": [{**m, "usual_sides": usual.get(m["id"], [])} for m in core.list_family_meals(c)]}
+
+    @app.post("/v1/meals/{meal_id}/usual-sides", dependencies=api)
+    @synced
+    def add_usual_side(meal_id: int, body: Named, c=Depends(conn_dep)):
+        return {"usual_sides": plan.set_usual_side(c, meal_id, body.name, True)}
+
+    @app.delete("/v1/meals/{meal_id}/usual-sides", dependencies=api)
+    @synced
+    def drop_usual_side(meal_id: int, name: str, c=Depends(conn_dep)):
+        return {"usual_sides": plan.set_usual_side(c, meal_id, name, False)}
 
     @app.post("/v1/meals", dependencies=api, status_code=201)
     @synced
@@ -662,7 +674,7 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @app.post("/v1/plan/{day}/sides", dependencies=api)
     @synced
     def add_side(day: str, body: NewSide, c=Depends(conn_dep)):
-        return plan.add_side(c, day, body.name, body.have)
+        return plan.add_side(c, day, body.name, body.have, body.save)
 
     @app.delete("/v1/plan/{day}/sides", dependencies=api)
     @synced
