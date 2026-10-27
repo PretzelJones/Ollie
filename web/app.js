@@ -460,25 +460,6 @@ async function mealsSheet() {
   if (!sheet.open) { sheet.showModal(); sheet.addEventListener("close", () => { state.mealsOpen = false; }, { once: true }); }
 }
 
-/* Right in the Meals & family list: tap Easy / Medium / Hard, or a star, without opening the meal. Saves at once. The
-   stars show the family's rating; a tap adds yours. */
-function quickRate(m) {
-  const box = h("div", { class: "quick-rate", onclick: ev => ev.stopPropagation() });
-  const save = async changes => {
-    try { Object.assign(m, await api(`/meals/${m.id}`, { method: "PATCH", body: changes })); draw(); }
-    catch (e) { toast(e.message); }
-  };
-  const draw = () => fill(box,
-    m.kind === "takeout" ? null : h("div", { class: "seg", role: "group", "aria-label": `How hard is ${m.name} to make` },
-      ["easy", "medium", "hard"].map(e => h("button", { "aria-pressed": String(m.effort === e), onclick: () => m.effort !== e && save({ effort: e }) }, e[0].toUpperCase() + e.slice(1)))),
-    h("div", { class: "stars", role: "group", "aria-label": `Rate ${m.name}` },
-      [1, 2, 3, 4, 5].map(n => h("button", { "aria-label": `${n} star${n > 1 ? "s" : ""}`, "aria-pressed": String(m.likes != null && n <= Math.round(m.likes)),
-        onclick: () => save({ likes: n }) }, "★")),
-      h("span", { class: "sub" }, m.likes != null ? m.likes.toFixed(1).replace(/\.0$/, "") : "Unrated")));
-  draw();
-  return box;
-}
-
 /* After editing a meal from the Meals & family sheet, go back to that list (not all the way out). */
 function backToMeals() {
   if (state.mealsOpen) mealsSheet(); else { $("#sheet").close(); renderDinner(); }
@@ -1213,9 +1194,8 @@ async function familySection() {
           try { await api("/meals/draft-effort", { method: "POST" }); toast("Working on it. Check back in a minute.", 4000); } catch (e) { toast(e.message); } } }, "Let Ollie guess")) : null,
       Object.keys(MEAL_KINDS).filter(k => k !== "side").map(k => [h("h2", {}, MEAL_KINDS[k]), meals.filter(m => m.kind === k).map(m =>
         h("div", { class: "rowx", style: "cursor:pointer", onclick: () => mealSheet(m) },
-          h("span", { class: "name" }, m.name,
-            h("span", { class: "sub" }, k === "takeout" ? null : (m.ingredients.length ? m.ingredients.join(", ") : "No ingredients yet")),
-            quickRate(m)),
+          h("span", { class: "name" }, m.name, h("span", { class: "sub" }, [m.effort ? m.effort[0].toUpperCase() + m.effort.slice(1) : null, m.likes != null ? "★ " + m.likes : null,
+            k === "takeout" ? null : (m.ingredients.length ? m.ingredients.join(", ") : "No ingredients yet")].filter(Boolean).join(" · "))),
           h("span", { class: "chev", "aria-hidden": "true" }, "›")))]),
       h("h2", {}, "Add a new meal"),
       recipePhotoButton("mealphoto", backToMeals),
