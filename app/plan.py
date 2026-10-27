@@ -575,6 +575,8 @@ def set_usual_side(conn, meal_id: int, name: str, usual: bool = True) -> list[di
         cfg[key] = [n for n in cfg.get(key, []) if core.normalize_key(n) != k]
     cfg["yes" if usual else "no"].append(name)
     set_setting(conn, "usual_sides", told)
+    if usual and core.find_family_meal(conn, name) is None:                 # a side typed in by hand is kept, so it can be picked next time
+        core.add_family_meal(conn, name=name, kind="side")
     return usual_sides(conn, meal_id)
 
 

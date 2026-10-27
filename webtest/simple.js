@@ -89,6 +89,18 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   check(/Other ideas/.test(sheet()) && /Mashed potatoes/.test(sheet()) && /Search or type a side/.test($("#sheet input").placeholder), "the side picker offers other ideas");
   $("#sheet").removeAttribute("open");
 
+  // a meal's usual sides: pick one we already have, or type a new one and it is kept as one of our sides
+  const ms = (await api("/meals")).meals, mm = ms.find(m => m.kind === "home" && !(m.usual_sides || []).length);
+  w.mealSheet(mm); await waitFor(() => $("#sheet .usual-sides select:not([hidden])"));
+  const pickSide = $("#sheet .usual-sides select");
+  check(pickSide && [...pickSide.options].some(o => o.value === "Garlic bread"), "a meal's usual sides can be picked from the sides we have");
+  pickSide.value = "Garlic bread"; pickSide.dispatchEvent(new w.Event("change")); await sleep(600);
+  check(/Garlic bread/.test($("#sheet .usual-sides").textContent) && !([...$("#sheet .usual-sides select").options].some(o => o.value === "Garlic bread")), "picking one adds it, and it leaves the list");
+  const typed = $("#sheet .usual-sides input"); typed.value = "Sweet potato fries";
+  click(btn("Add", $("#sheet .usual-sides"))); await sleep(600);
+  check(/Sweet potato fries/.test($("#sheet .usual-sides").textContent) && (await api("/meals")).meals.some(m => m.kind === "side" && m.name === "Sweet potato fries"), "a side typed in is added and kept as one of our sides");
+  $("#sheet").removeAttribute("open");
+
   // Meals & family has What we keep
   click(btn("Meals & family")); await waitFor(() => !!btn("What we keep", $("#sheet")));
   check(!!btn("What we keep", $("#sheet")), "Meals & family has What we keep");

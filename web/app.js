@@ -1051,11 +1051,21 @@ async function easierSheet(d, i, W, days, go) {
 function usualSides(m) {
   const box = h("input", { type: "text", placeholder: "e.g. Garlic bread", "aria-label": "A usual side" });
   const redo = async (p, opts) => { try { m.usual_sides = (await api(`/meals/${m.id}/usual-sides${p}`, opts)).usual_sides; mealSheet(m); } catch (e) { toast(e.message); } };
+  // Sides already in the app (ours first), minus the ones this meal has: one tap picks one.
+  const pick = h("select", { "aria-label": "Pick a side we already have", hidden: true, onchange: () => { if (pick.value) redo("", { method: "POST", body: { name: pick.value } }); } },
+    h("option", { value: "" }, "Pick one of our sides…"));
+  api("/plan/side-options").then(o => {
+    const taken = new Set((m.usual_sides || []).map(u => u.name.toLowerCase()));
+    const opts = (o.options || []).filter(n => !taken.has(n.toLowerCase()));
+    if (opts.length) { pick.append(...opts.map(n => h("option", { value: n }, n))); pick.hidden = false; }
+  }).catch(() => {});
   return h("div", { class: "card usual-sides" }, h("div", { class: "sec-title" }, "Usual sides"),
     (m.usual_sides || []).length ? m.usual_sides.map(u => h("div", { class: "rowx" },
       h("span", { class: "name" }, u.name, h("span", { class: "sub" }, u.how === "told" ? "You told " + assistant.name : `Learned · picked ${u.times} times`)),
       h("button", { class: "reg-x", "aria-label": "Stop adding " + u.name, onclick: () => redo(`?name=${encodeURIComponent(u.name)}`, { method: "DELETE" }) }, "✕")))
       : h("p", { class: "sub wrap", style: "margin:2px 0 6px" }, `None yet. Pick the same side with ${m.name} twice and ${assistant.name} adds it from then on.`),
+    pick,
+    h("label", { style: "margin-top:8px" }, "Or type a new one (it's kept for next time)"),
     h("div", { class: "row" }, h("div", { class: "grow" }, box), h("button", { onclick: () => { if (box.value.trim()) redo("", { method: "POST", body: { name: box.value.trim() } }); } }, "Add")));
 }
 

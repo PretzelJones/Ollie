@@ -489,3 +489,16 @@ def test_clear_the_week_empties_nights_ahead_and_keeps_what_is_done(conn, monkey
     assert left == {"2026-10-24": True, "2026-10-25": True, "2026-10-26": True, "2026-10-27": True,
                     "2026-10-28": False, "2026-10-29": False, "2026-10-30": False}
     assert plan.clear_days(conn, WEEK) == []                                                  # nothing left to clear
+
+
+def test_a_usual_side_typed_by_hand_becomes_one_of_our_sides(conn):
+    m = core.find_family_meal(conn, "Tacos")
+    assert core.find_family_meal(conn, "Fries") is None
+    plan.set_usual_side(conn, m["id"], "Fries")
+    assert core.find_family_meal(conn, "Fries")["kind"] == "side" and "Fries" in plan.side_options(conn)["ours"]
+    plan.set_usual_side(conn, m["id"], "fries")                                              # again: not added twice
+    assert len([x for x in core.list_family_meals(conn) if x["name"].lower() == "fries"]) == 1
+    plan.set_usual_side(conn, m["id"], "Salad", False)                                        # "not usual" never creates a side it doesn't have
+    other = core.find_family_meal(conn, "Lasagna")
+    plan.set_usual_side(conn, other["id"], "Fries")                                           # and a second meal can pick it
+    assert [u["name"] for u in plan.usual_sides(conn, other["id"])] == ["Fries"]
