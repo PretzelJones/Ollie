@@ -1666,7 +1666,7 @@ function editListItem(i, L) {
     store: h("select", {}, h("option", { value: "" }, "Any store"), L.stores.map(s => h("option", { value: s, selected: i.store === s }, STORE_NAMES[s]))),
     section: h("select", {}, Object.entries(L.sections).map(([k, v]) => h("option", { value: k, selected: i.section === k }, v))),
   };
-  fill(sheet, h("h2", { style: "margin-top:0" }, "Edit"),
+  fill(sheet, h("h2", { style: "margin-top:0;outline:none", tabindex: "-1", autofocus: true }, "Edit"),   // focus the title, so the keyboard stays down until a field is tapped
     h("label", {}, "What"), f.name, h("label", {}, "How much (optional)"), f.qty, h("label", {}, "Store"), f.store, h("label", {}, "Aisle"), f.section,
     (() => { const ds = (state.deals && state.deals.lines[i.id]) || [];
       return ds.length ? [h("label", {}, "In this week's ads"), ds.map(d => h("div", { class: "rowx" },
