@@ -1,8 +1,11 @@
-"""The web checks' server, with the clock turned back to noon (home time) when they run in the evening.
+"""The web checks' server, with the clock set to Monday noon (home time) of the current week.
 
-From 8 PM on, today's planned dinner counts as made, so a check that plans or changes tonight's dinner would fail just
-because of when it ran. Only this test server is shifted; the app never is. Same date, so the browser side agrees."""
+The Dinner screen shows one Monday-to-Sunday week, planned from today on. With today fixed on a Monday, all seven nights
+are still ahead, so the checks plan and change whole weeks and pass on any day and at any hour (from 8 PM on, tonight's
+dinner would count as made). Only this test server and the test browser are shifted; the app never is. WEBTEST_SHIFT_MS
+(set by run.sh) tells the browser side the same shift."""
 import datetime as _dt
+import os
 import sys
 from zoneinfo import ZoneInfo
 
@@ -10,8 +13,14 @@ sys.path.insert(0, ".")
 from app import chat, core, deals, needs, plan, tick  # noqa: E402
 
 HOME = ZoneInfo("America/New_York")
-real = _dt.datetime.now(HOME)
-SHIFT = real.replace(hour=12, minute=0, second=0, microsecond=0) - real if real.hour >= 19 else _dt.timedelta(0)
+
+
+def shift() -> _dt.timedelta:
+    real = _dt.datetime.now(HOME)
+    return (real - _dt.timedelta(days=real.weekday())).replace(hour=12, minute=0, second=0, microsecond=0) - real
+
+
+SHIFT = _dt.timedelta(milliseconds=int(os.environ["WEBTEST_SHIFT_MS"])) if os.environ.get("WEBTEST_SHIFT_MS") else shift()
 
 
 class Clock(_dt.datetime):
@@ -34,6 +43,6 @@ if __name__ == "__main__":
     from app.api import create_app
     from app.config import Settings
     if SHIFT:
-        print(f"clock turned back {SHIFT} to noon", flush=True)
+        print(f"clock set to Monday noon ({SHIFT})", flush=True)
     s = Settings()
     uvicorn.run(create_app(s), host=s.api_host, port=s.api_port, log_level="info")

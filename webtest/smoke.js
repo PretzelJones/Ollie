@@ -2,7 +2,8 @@
 require("fake-indexeddb/auto");
 const { JSDOM } = require("jsdom");
 const BASE = process.env.BASE, TOKEN = process.env.TOKEN;
-const nextDaysNode = n => [...Array(n)].map((_, i) => new Date(Date.now() + i * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
+const SHIFT = Number(process.env.WEBTEST_SHIFT_MS || 0);     // the checks run as if today were Monday noon (see serve_at_noon.py)
+const nextDaysNode = n => [...Array(n)].map((_, i) => new Date(Date.now() + SHIFT + i * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const waitFor = async (fn, ms = 5000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await sleep(100); } return false; };
 const api = (p, o = {}) => fetch(BASE + "/v1" + p, { ...o, headers: { Authorization: "Bearer " + TOKEN, ...(o.headers || {}) } }).then(r => r.json());
@@ -24,6 +25,9 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
     runScripts: "dangerously", resources: "usable", pretendToBeVisual: true,
     beforeParse(w) {
       w.fetch = (u, o) => fetch(new URL(u, BASE).href, o);
+      const RealDate = w.Date;                              // the browser's clock: Monday noon, and tests can move it on (w.skewDays)
+      w.skewDays = 0;
+      w.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [RealDate.now() + SHIFT + w.skewDays * 864e5])); } static now() { return RealDate.now() + SHIFT + w.skewDays * 864e5; } };
       w.indexedDB = indexedDB; w.IDBKeyRange = IDBKeyRange;
       w.localStorage.setItem("token", JSON.stringify(TOKEN));
       w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
@@ -153,7 +157,7 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   const dayRows = [...w.document.querySelectorAll("#view .dayrow")];
   const planned = dayRows.filter(r => !/Not planned/.test(r.textContent));
   check(dayRows.length === 7 && planned.length === 7 && !bad(view()), `'Plan the week' plans all 7 nights (${planned.length})`);
-  const friIdx = [0, 1, 2, 3, 4, 5, 6].find(i => new Date(Date.now() + i * 864e5).getDay() === 5);      // Friday is covered by the unit tests too
+  const friIdx = [0, 1, 2, 3, 4, 5, 6].find(i => new Date(Date.now() + SHIFT + i * 864e5).getDay() === 5);      // Friday is covered by the unit tests too
   check(/Marco's|Papa John's|Ledo's/.test(dayRows[friIdx].textContent), "Friday is takeout pizza night");
   const sheetText = () => $("#sheet").textContent, sbtn = t => [...w.document.querySelectorAll("#sheet button")].find(x => x.textContent.includes(t));
   const titleOn = async d => (await api(`/plan?days=${d}`)).days[0].plan?.title;
@@ -263,7 +267,7 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   click(pickBtns[0]); await sleep(1200);
   check([...w.document.querySelectorAll("#view .dayrow")][2].textContent.includes(pickedName), `tapping one plans ${pickedName} for that day`);
   // "How was it?" after a finished dinner
-  const nyDay = off => new Date(Date.now() + off * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
+  const nyDay = off => new Date(Date.now() + SHIFT + off * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   const rm = (await api("/meals")).meals.find(m => m.kind === "home");
   await api(`/plan/${nyDay(-1)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ meal_id: rm.id }) });
   tab("pantry"); await sleep(300); tab("dinner"); await sleep(1200);
@@ -377,6 +381,58 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   click([...w.document.querySelectorAll("#sheet button")].find(x => x.textContent === "Save")); await sleep(1000);
   const pAfter = (await api("/items")).items.length;
   check(pAfter > pBefore && /Nothing on the list/.test(view()), `finishing the trip adds food to the pantry (${pBefore} -> ${pAfter}) and empties the list`);
+  // the Dinner screen is one Monday-to-Sunday week: dates on top, arrows or a swipe between weeks, one button for the week on show
+  const fmt = d => new Date(d + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const wkDays = nextDaysNode(7), nextWk = nextDaysNode(14).slice(7);
+  const dinnerNow = async () => { tab("list"); await sleep(200); tab("dinner"); await waitFor(() => !!$("#view .weekcard")); await sleep(200); };
+  const wkBtn = () => $("#view .weekcard .plan-gaps, #view .weekcard .primary.big");
+  const arrow = l => $(`#view .week-arrow[aria-label="${l}"]`);
+  await dinnerNow();
+  const dates = () => $("#view .week-dates").textContent, word = () => $("#view .week-word").textContent;
+  check(word() === "This week" && dates().startsWith(fmt(wkDays[0])) && dates().includes(fmt(wkDays[6]).split(" ").pop()), `the week is titled with its dates (${word()}, ${dates()})`);
+  check([...w.document.querySelectorAll("#view .dayrow .daylabel")].length === 7 && /^Today/.test($("#view .dayrow .daylabel").textContent), "it lists Monday to Sunday, starting with today (it's Monday here)");
+  check(wkBtn() && /Replan the week/.test(wkBtn().textContent), `a planned week offers '${wkBtn() && wkBtn().textContent}'`);
+  const thisTitles = (await api("/plan?days=" + wkDays.join(","))).days.map(d => d.plan && d.plan.title).join("|");
+  click(arrow("Next week")); await waitFor(() => word() === "Next week");
+  check(word() === "Next week" && dates().startsWith(fmt(nextWk[0])) && !!$("#view .week-back"), `the next arrow shows next week (${dates()}) with a way back`);
+  check(wkBtn() && /^Plan the week$/.test(wkBtn().textContent) && [...w.document.querySelectorAll("#view .dayrow")].every(r => /Not planned/.test(r.textContent)), "an empty week offers 'Plan the week'");
+  check(!/Made tonight|Tonight/.test($("#view .weekcard").textContent) && !!$("#view .tonight, #view .ideas"), "tonight stays on top of the screen while another week shows");
+  click(wkBtn()); await waitFor(() => $("#sheet").hasAttribute("open"), 20000);
+  const nextPlan = (await api("/plan?days=" + nextWk.join(","))).days;
+  check(nextPlan.every(d => d.plan), "'Plan the week' plans the 7 nights of the week on show");
+  check((await api("/plan?days=" + wkDays.join(","))).days.map(d => d.plan && d.plan.title).join("|") === thisTitles, "and leaves this week alone");
+  check(/What we need next week/.test($("#sheet").textContent), "then shows what we need next week");
+  $("#sheet").removeAttribute("open");
+  await waitFor(() => wkBtn() && /Replan the week/.test(wkBtn().textContent));
+  check(/Replan the week/.test(wkBtn().textContent), "once planned, next week's button becomes 'Replan the week'");
+  click($("#view .week-back")); await waitFor(() => word() === "This week");
+  check(word() === "This week" && !$("#view .week-back"), "'Back to this week' returns");
+  const swipe = (dx, dy = 0) => {
+    const card = $("#view .weekcard"), pt = (t, x, y) => { const e = new w.Event(t, { bubbles: true }); const p = [{ clientX: x, clientY: y }]; e.touches = t === "touchend" ? [] : p; e.changedTouches = p; card.dispatchEvent(e); };
+    pt("touchstart", 200, 300); pt("touchend", 200 + dx, 300 + dy);
+  };
+  swipe(-120, 10); await waitFor(() => word() === "Next week");
+  check(word() === "Next week", "swiping left goes to next week");
+  swipe(120, 10); await waitFor(() => word() === "This week");
+  check(word() === "This week", "and swiping right goes back");
+  swipe(-30, 0); await sleep(300); swipe(-120, 150); await sleep(300);
+  check(word() === "This week", "a short swipe, or one that is mostly scrolling, stays put");
+  for (let n = 0; n < 12 && !arrow("Next week").disabled; n++) { click(arrow("Next week")); await sleep(500); }
+  check(arrow("Next week").disabled && /In 4 weeks/.test(word()), `weeks ahead stop at a month out (${word()})`);
+  click($("#view .week-back")); await waitFor(() => word() === "This week");
+  // part way through the week: days gone by are history, the button plans only what's ahead
+  w.skewDays = 2; await dinnerNow();                    // pretend it's Wednesday
+  const nights = () => [...w.document.querySelectorAll("#view .dayrow")];
+  check(/^Today/.test(nights()[2].querySelector(".daylabel").textContent) && /Yesterday/.test(nights()[1].querySelector(".daylabel").textContent), "on Wednesday, Wednesday is Today and Tuesday is Yesterday");
+  for (const d of wkDays.slice(2)) await api(`/plan/${d}`, { method: "DELETE" });
+  await dinnerNow();
+  check(wkBtn() && /^Plan the rest of the week$/.test(wkBtn().textContent), `with Wednesday to Sunday empty the button says '${wkBtn() && wkBtn().textContent}'`);
+  check(!/Not planned/.test(nights()[0].textContent) && nights().slice(2).every(r => /Not planned/.test(r.textContent)), "Monday and Tuesday keep their dinners; the rest are open");
+  click(wkBtn()); await waitFor(() => $("#sheet").hasAttribute("open"), 20000);
+  const rest = (await api("/plan?days=" + wkDays.join(","))).days;
+  check(rest.every(d => d.plan) && rest[0].plan.title === thisTitles.split("|")[0] && rest[1].plan.title === thisTitles.split("|")[1], "it plans Wednesday to Sunday and doesn't touch Monday or Tuesday");
+  $("#sheet").removeAttribute("open");
+  w.skewDays = 0;
   const boardHtml = await fetch(BASE + "/board").then(r => r.text());
   check(/board\.js/.test(boardHtml) && /kiosk/.test(boardHtml), "the tablet page is served with its script");
   console.log(failed ? `\n${failed} FAILED` : "\nall web checks passed");

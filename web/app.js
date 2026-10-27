@@ -375,10 +375,28 @@ function nextDays(n) {
   }
   return out;
 }
+/* Days from today (negative: already past). */
+function daysFromToday(day) { return Math.round((new Date(day + "T12:00:00") - new Date(nextDays(1)[0] + "T12:00:00")) / 864e5); }
 function dayName(day, i) {
   const d = new Date(day + "T12:00:00");
-  return i === 0 ? "Today" : i === 1 ? "Tomorrow" : d.toLocaleDateString([], { weekday: "short" }) + " " + d.getDate();
+  return i === 0 ? "Today" : i === 1 ? "Tomorrow" : i === -1 ? "Yesterday" : d.toLocaleDateString([], { weekday: "short" }) + " " + d.getDate();
 }
+/* Monday to Sunday (YYYY-MM-DD) of the week `offset` weeks from this one. */
+const WEEK_BACK = 8, WEEK_AHEAD = 4;
+function weekDates(offset) {
+  const t = new Date(nextDays(1)[0] + "T12:00:00");
+  const mon = new Date(t.getFullYear(), t.getMonth(), t.getDate() - ((t.getDay() + 6) % 7) + offset * 7);
+  return [...Array(7)].map((_, k) => { const x = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + k);
+    return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; });
+}
+/* "Oct 26 – Nov 1", or "Oct 26 – 31" inside one month. */
+function weekRange(days) {
+  const a = new Date(days[0] + "T12:00:00"), b = new Date(days[6] + "T12:00:00");
+  const m = d => d.toLocaleDateString([], { month: "short" });
+  const yr = a.getFullYear() !== new Date().getFullYear() ? `, ${a.getFullYear()}` : "";
+  return `${m(a)} ${a.getDate()} – ${a.getMonth() === b.getMonth() ? "" : m(b) + " "}${b.getDate()}${yr}`;
+}
+const weekWord = o => o === 0 ? "This week" : o === 1 ? "Next week" : o === -1 ? "Last week" : o > 0 ? `In ${o} weeks` : `${-o} weeks ago`;
 const MEAL_KINDS = { home: "Dinners at home", breakfast_dinner: "Breakfast for dinner", dessert: "Desserts", takeout: "Takeout", side: "Sides" };
 
 function swapLines(d) {
@@ -390,12 +408,17 @@ function swapLines(d) {
 
 async function renderDinner() {
   const view = $("#view");
-  const days = nextDays(7);
-  let W = null;
-  try { W = await api("/plan?days=" + days.join(",")); } catch (e) { toast(e.message); }
+  const todayStr = nextDays(1)[0];
+  state.weekOffset = Math.max(-WEEK_BACK, Math.min(WEEK_AHEAD, state.weekOffset || 0));      // the week on show: 0 is this one
+  const days = weekDates(state.weekOffset);
+  let W = null, Wk = null;                           // W: tonight and what needs a reply; Wk: the week on show
+  try {
+    [Wk, W] = await Promise.all([api("/plan?days=" + days.join(",")), days.includes(todayStr) ? null : api("/plan?days=" + todayStr)]);
+    W = W || Wk;
+  } catch (e) { toast(e.message); }
   const moods = [["quicker", "Something quicker"], ["different", "Something different"], ["low_energy", "We're out of energy"]];
-  const today = W && W.days[0];
-  const review = W && W.to_review && W.to_review.day !== days[0] ? W.to_review : null;      // tonight's shows on its own card
+  const today = W && W.days.find(d => d.day === todayStr);
+  const review = W && W.to_review && W.to_review.day !== todayStr ? W.to_review : null;      // tonight's shows on its own card
   const done = today && today.made;                   // dinner's settled: no "want something else?" any more
   fill(view, h("div", { class: "row" }, h("h1", { class: "grow" }, "Dinner"),
       h("button", { class: "header-btn", onclick: mealsSheet }, bookIcon(), "Meals & family")),
@@ -413,7 +436,7 @@ async function renderDinner() {
       dinner.note ? h("p", { class: "muted" }, dinner.note) : null,
       dinner.ideas.map(ideaCard),
       dinner.ideas.length ? h("div", { class: "chips" }, moods.map(([m, label]) => h("button", { class: "chip", disabled: dinner.loading, onclick: () => askDinner(m) }, label))) : null),
-    W ? weekCard(W, days) : null,
+    Wk ? weekCard(Wk, days) : null,
     h("button", { class: "quiet-btn", onclick: madeElseSheet }, "+ We made something else (dessert, baking…)"));
   if (state.mealsOpen) mealsSheet();                   // a change made in the Meals & family sheet: show it fresh
   if (state.openCheckin && today) {                    // opened from the evening reminder
@@ -591,20 +614,23 @@ function tonightCard(d) {
 }
 
 function weekCard(W, days) {
-  const planned = W.days.filter(d => d.plan).length;
+  const todayStr = nextDays(1)[0], offset = state.weekOffset || 0;
+  const open = days.filter(d => d >= todayStr);        // nights still ahead (today counts): the only ones the buttons plan
+  const byDay = Object.fromEntries(W.days.map(d => [d.day, d]));
+  const planned = open.filter(d => byDay[d].plan).length;
   const go = async (todo, msg) => {
     state.planBusy = true; renderDinner();
     let ok = false;
     try { const r = await api("/plan/generate", { method: "POST", body: { days, todo }, timeout: 120000 }); ok = true; if (r.note) toast(r.note, 5000); else if (msg) toast(msg); }
     catch (e) { toast(e.message); }
     state.planBusy = false; if (state.tab === "dinner") renderDinner();
-    if (ok && (!todo || todo.length > 1)) whatWeNeedSheet(days, "What we need this week");   // a new week (or its gaps): show the shopping right away
+    if (ok && todo.length > 1) whatWeNeedSheet(open, `What we need ${weekWord(offset).toLowerCase()}`);   // a new week (or its gaps): show the shopping right away
   };
-  const row = (d, i) => {
-    const p = d.plan;
-    return h("div", { class: "rowx dayrow", onclick: () => daySheet(d, W, days, i, go) },
+  const row = d => {
+    const p = d.plan, i = daysFromToday(d.day);
+    return h("div", { class: "rowx dayrow" + (i < 0 && !p ? " past" : "") + (i === 0 ? " today" : ""), onclick: i < 0 && !p ? null : () => daySheet(d, W, days, i, go) },
       h("div", { class: "daylabel" }, dayName(d.day, i)),
-      h("span", { class: "name" }, p ? p.title : h("span", { class: "muted" }, "Not planned"),
+      h("span", { class: "name" }, p ? p.title : h("span", { class: "muted" }, i < 0 ? "Nothing planned" : "Not planned"),
         p && sidesLine(d) ? h("span", { class: "sub" }, sidesLine(d)) : null,
         p ? swapLines(d) : null,
         p && d.made ? h("span", { class: "sub" }, p.kind === "takeout" ? "Ordered" : d.auto && !d.reviewed && state.pantry ? "Made · marked at 8 PM" : "Made") : null,
@@ -613,24 +639,50 @@ function weekCard(W, days) {
           d.missing.length ? `Might need ${listWords(d.missing)}` : "Looks like we have everything") : null,
         p && p.kind === "takeout" && p.why ? h("span", { class: "sub" }, p.why) : null,
         p && p.note ? h("span", { class: "sub" }, p.note) : null),
-      h("span", { class: "chev", "aria-hidden": "true" }, "›"));
+      i < 0 && !p ? null : h("span", { class: "chev", "aria-hidden": "true" }, "›"));
   };
-  // Some nights planned by hand, some empty: one tap fills only the empty ones.
-  const gaps = W.days.filter(d => !d.plan).map(d => d.day);
-  return h("div", { class: "card" },
-    h("div", { class: "row" }, h("div", { class: "grow loc-title" }, "This week")),
-    planned && gaps.length && !state.planBusy ? h("button", { class: "plan-gaps", onclick: () => go(gaps, `Planned ${gaps.length} night${gaps.length > 1 ? "s" : ""}. Tap a day to change it.`) },
-      sparkIcon(), gaps.length === 1 ? "Plan the empty day" : `Plan the ${gaps.length} empty days`) : null,
+  // The one button follows the week on show: nothing planned yet -> Plan, some nights empty -> fill them, all planned -> Replan.
+  // Nights already made (and days gone by) are never touched.
+  const gaps = open.filter(d => !byDay[d].plan);
+  const redo = open.filter(d => byDay[d].plan && !byDay[d].made);
+  const replan = () => { if (confirm(`Replan ${redo.length === 1 ? "this night" : `these ${redo.length} nights`}? Every night, including the ones you picked, gets a new idea.${open.length > redo.length ? " Nights already made are left alone." : ""}`))
+    go(redo, "New plan ready"); };
+  let main = null;
+  if (open.length && !state.planBusy) {
+    if (!planned) main = h("button", { class: "primary big", style: "min-height:72px;padding:16px;margin:10px 0", onclick: () => go(open, "Here's the week. Tap a day to change it.") },
+      open.length === 1 ? "Plan the day" : open.length < 7 ? "Plan the rest of the week" : "Plan the week");
+    else if (gaps.length) main = h("button", { class: "plan-gaps", onclick: () => go(gaps, `Planned ${gaps.length} night${gaps.length > 1 ? "s" : ""}. Tap a day to change it.`) },
+      sparkIcon(), gaps.length === 1 ? "Plan the empty day" : `Plan the ${gaps.length} empty days`);
+    else if (redo.length) main = h("button", { class: "plan-gaps replan-main", onclick: replan }, sparkIcon(), "Replan the week");
+  }
+  // Moving between weeks: arrows, or a swipe sideways across the card.
+  const move = by => { const n = Math.max(-WEEK_BACK, Math.min(WEEK_AHEAD, offset + by)); if (n === offset || state.planBusy) return;
+    state.weekOffset = n; state.slide = by; renderDinner(); };
+  const arrow = (by, label, glyph) => h("button", { class: "week-arrow", "aria-label": label, disabled: offset + by < -WEEK_BACK || offset + by > WEEK_AHEAD, onclick: () => move(by) }, glyph);
+  const card = h("div", { class: "card weekcard" + (state.slide ? (state.slide > 0 ? " slide-from-right" : " slide-from-left") : "") },
+    h("div", { class: "week-head" }, arrow(-1, "Previous week", "‹"),
+      h("div", { class: "week-title" }, h("span", { class: "week-word" }, weekWord(offset)), h("span", { class: "week-dates" }, weekRange(days))),
+      arrow(1, "Next week", "›")),
+    offset ? h("button", { class: "linkish week-back", onclick: () => { state.weekOffset = 0; state.slide = -Math.sign(offset); renderDinner(); } }, "Back to this week") : null,
+    main,
     W.use_up && W.use_up.length ? h("div", { class: "chips use-up" }, h("span", { class: "sub" }, "Using up:"),
       W.use_up.map(u => h("span", { class: "chip static" }, u.name, h("button", { class: "x", "aria-label": "Done using up " + u.name, onclick: async () => {
         try { await api("/kitchen/use-up?name=" + encodeURIComponent(u.name), { method: "DELETE" }); renderDinner(); } catch (e) { toast(e.message); } } }, "✕")))) : null,
     state.planBusy ? h("p", { class: "muted" }, h("span", { class: "spinner" }), "Planning… this takes a few seconds.") : null,
-    planned || state.planBusy ? null : h("button", { class: "primary big", style: "min-height:72px;padding:16px;margin:10px 0", onclick: () => go(null, "Here's the week. Tap a day to change it.") }, "Plan the week"),
     W.days.map(row),
     W.warnings.map(w => h("p", { class: "sub warn", style: "margin:8px 0 0" }, w)),
-    planned ? h("button", { class: "needs-btn", onclick: () => whatWeNeedSheet(days, "What we need this week") },
-      cartIcon(), h("span", { class: "grow" }, "What we need this week"), h("span", { class: "chev", "aria-hidden": "true" }, "›")) : null,
-    planned ? h("button", { class: "linkish replan", disabled: state.planBusy, onclick: () => { if (confirm("Replan all 7 days? Every night, including the ones you picked, gets a new idea.")) go(null, "New plan ready"); } }, "Replan the whole week") : null);
+    planned ? h("button", { class: "needs-btn", onclick: () => whatWeNeedSheet(open, `What we need ${weekWord(offset).toLowerCase()}`) },
+      cartIcon(), h("span", { class: "grow" }, "What we need " + weekWord(offset).toLowerCase()), h("span", { class: "chev", "aria-hidden": "true" }, "›")) : null,
+    planned && gaps.length && redo.length && !state.planBusy ? h("button", { class: "linkish replan", onclick: replan }, "Replan the whole week") : null);
+  state.slide = 0;
+  let t0 = null;
+  card.addEventListener("touchstart", e => { t0 = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });
+  card.addEventListener("touchend", e => {
+    if (!t0) return;
+    const dx = e.changedTouches[0].clientX - t0.x, dy = e.changedTouches[0].clientY - t0.y; t0 = null;
+    if (Math.abs(dx) > 60 && Math.abs(dx) > 1.6 * Math.abs(dy)) move(dx < 0 ? 1 : -1);
+  }, { passive: true });
+  return card;
 }
 
 const sparkIcon = () => svgIcon('<path d="M12 3.5l1.9 5.1 5.1 1.9-5.1 1.9L12 17.5l-1.9-5.1L5 10.5l5.1-1.9z"/><path d="M18.5 15.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>', "spark-icon");

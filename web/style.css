@@ -350,3 +350,20 @@ body[data-view="chat"] .composer { position: static; padding: 8px 0 10px; }
 /* Sides on a day: one-tap ideas, then "More sides…" */
 .side-ideas { margin: 4px 0 8px; }
 .usual-sides { margin-top: 14px; }
+
+/* Dinner: one week at a time (Monday to Sunday), with the dates on top and arrows or a swipe to move between weeks */
+.week-head { display: flex; align-items: center; gap: 8px; }
+.week-title { flex: 1; text-align: center; display: flex; flex-direction: column; line-height: 1.25; }
+.week-word { font-weight: 600; color: var(--accent); }
+.week-dates { font-size: 1.05rem; font-weight: 600; }
+.week-arrow { flex: none; width: 48px; min-height: 48px; padding: 0; font-size: 1.7rem; line-height: 1; display: inline-flex; align-items: center; justify-content: center; }
+.week-arrow:disabled { opacity: .3; }
+button.linkish.week-back { display: block; margin: 4px auto 0; font-size: .9rem; }
+.weekcard { touch-action: pan-y; }
+.dayrow.past { cursor: default; opacity: .65; }
+.dayrow.today .daylabel { color: var(--accent); }
+.slide-from-right { animation: slide-r .22s ease-out; }
+.slide-from-left { animation: slide-l .22s ease-out; }
+@keyframes slide-r { from { transform: translateX(36px); opacity: .2; } }
+@keyframes slide-l { from { transform: translateX(-36px); opacity: .2; } }
+@media (prefers-reduced-motion: reduce) { .slide-from-right, .slide-from-left { animation: none; } }

@@ -3,7 +3,8 @@
 require("fake-indexeddb/auto");
 const { JSDOM } = require("jsdom");
 const BASE = process.env.BASE, TOKEN = process.env.TOKEN;
-const nextDaysNode = n => [...Array(n)].map((_, i) => new Date(Date.now() + i * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
+const SHIFT = Number(process.env.WEBTEST_SHIFT_MS || 0);     // the checks run as if today were Monday noon (see serve_at_noon.py)
+const nextDaysNode = n => [...Array(n)].map((_, i) => new Date(Date.now() + SHIFT + i * 864e5).toLocaleDateString("en-CA", { timeZone: "America/New_York" }));
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const waitFor = async (fn, ms = 5000) => { const t = Date.now(); while (Date.now() - t < ms) { if (fn()) return true; await sleep(100); } return false; };
 const api = (p, o = {}) => fetch(BASE + "/v1" + p, { ...o, headers: { Authorization: "Bearer " + TOKEN, "Content-Type": "application/json", ...(o.headers || {}) } }).then(r => r.json());
@@ -29,6 +30,9 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
     runScripts: "dangerously", resources: "usable", pretendToBeVisual: true,
     beforeParse(w) {
       w.fetch = (u, o) => fetch(new URL(u, BASE).href, o);
+      const RealDate = w.Date;                              // the browser's clock: Monday noon, and tests can move it on (w.skewDays)
+      w.skewDays = 0;
+      w.Date = class extends RealDate { constructor(...a) { super(...(a.length ? a : [RealDate.now() + SHIFT + w.skewDays * 864e5])); } static now() { return RealDate.now() + SHIFT + w.skewDays * 864e5; } };
       w.indexedDB = indexedDB; w.IDBKeyRange = IDBKeyRange;
       w.localStorage.setItem("token", JSON.stringify(TOKEN));
       w.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };

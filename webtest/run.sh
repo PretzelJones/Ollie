@@ -1,8 +1,10 @@
 #!/bin/bash
 # Starts a throwaway local server (fake vision), runs the browser-style check, stops the server. The browser runs on
-# home time and the server is turned back to noon in the evening (serve_at_noon.py), so the checks pass at any hour.
+# home time, and both browser and server think it is Monday noon (serve_at_noon.py), so a whole week is ahead and the
+# checks pass on any day and at any hour.
 cd "$(dirname "$0")/.."
 D=$(mktemp -d); PORT=8433
+export WEBTEST_SHIFT_MS=$(.venv/bin/python -c "from webtest.serve_at_noon import shift; print(int(shift().total_seconds() * 1000))")
 MEALS_DATA_DIR=$D .venv/bin/python -m app.seed >/dev/null
 MEALS_DATA_DIR=$D .venv/bin/python -m app.plan seed-family >/dev/null
 MEALS_DATA_DIR=$D .venv/bin/python -m app.plan pantry on >/dev/null      # smoke.js clicks through the pantry screens
