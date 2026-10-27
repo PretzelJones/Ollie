@@ -3,12 +3,13 @@ is shown to the family as a button and nothing happens until someone taps it. Pa
 messages are untrusted text: the model is told to treat them as information, never as instructions."""
 from __future__ import annotations
 
+import json
 import tempfile
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import core, plan, sections, suggest, units
-from .claude import extract_json, run_claude
+from .claude import run_claude
 from .config import LOCATIONS, Settings
 
 def system_prompt(name: str) -> str:
@@ -575,15 +576,22 @@ def pending_text(conn) -> str:
 
 
 def parse_reply(text: str) -> tuple[str, list]:
-    """The model is asked for JSON; if it just chatted, use what it said and propose nothing."""
-    try:
-        data = extract_json(text)
-    except ValueError:
-        return text.strip(), []
-    reply = data.get("reply") if isinstance(data, dict) else None
-    if not isinstance(reply, str) or not reply.strip():
-        return text.strip(), []
-    return reply.strip(), data.get("actions")
+    """The model is asked for one JSON object. If it chatted around it, or sent it twice ("Oops, here is the correct
+    reply"), use the last complete {"reply": ...} in the text. If it just chatted, use what it said and propose nothing."""
+    dec, found, i = json.JSONDecoder(), [], text.find("{")
+    while 0 <= i < len(text):
+        try:
+            obj, end = dec.raw_decode(text, i)
+        except ValueError:
+            i = text.find("{", i + 1)
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("reply"), str) and obj["reply"].strip():
+            found.append(obj)
+        i = text.find("{", end)
+    if found:
+        return found[-1]["reply"].strip(), found[-1].get("actions")
+    cut = text.find('{"reply"')                         # a JSON reply that didn't finish: never show the raw code
+    return (text[:cut] if cut > 0 else text).strip(), []
 
 
 class ClaudeChat:

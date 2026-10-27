@@ -316,3 +316,13 @@ def test_only_sean_and_elizabeth_change_things_by_chat(settings):
         assert [a["type"] for a in nobody["reply"]["actions"]] == ["board_add"]
         assert c.get("/v1/chat?who=Brody", headers=H).json()["can_change"] is False
         assert c.get("/v1/chat?who=Sean", headers=H).json()["can_change"] is True
+
+
+def test_a_reply_sent_twice_or_wrapped_in_chatter_still_gives_the_text_and_buttons():
+    one = '{"reply":"Done, tap the button.","actions":[{"type":"add_meal","name":"Grilled Cheeseburgers and Fries"}]}'
+    for raw in (one, "Sure!\n\n" + one + "\n\nOops, extra text. Here is the correct reply:\n\n" + one, "```json\n" + one + "\n```"):
+        text, actions = chat.parse_reply(raw)
+        assert text == "Done, tap the button." and actions[0]["name"] == "Grilled Cheeseburgers and Fries"
+    assert chat.parse_reply("Just chatting, {no json} here") == ("Just chatting, {no json} here", [])
+    text, actions = chat.parse_reply('Hello there. {"reply":"cut off","actions":[{"type":')
+    assert text == "Hello there." and actions == []
