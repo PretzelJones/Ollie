@@ -78,6 +78,13 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   await sleep(300);
   click([...w.document.querySelectorAll("#view .dayrow")][1]); await waitFor(() => /Sides/.test(sheet()));
   check(/Sides/.test(sheet()) && !/We made it/.test(sheet()), "the day sheet shows Sides");
+  check(!btn("Done", $("#sheet")) && $("#sheet .sheet-x")?.getAttribute("aria-label") === "Close", "the day sheet closes with a ✕, not a 'Done' that sounds like 'made'");
+  const planBefore = JSON.stringify((await api("/plan?days=" + days.join(","))).days.map(d => [d.plan && d.plan.title, d.made]));
+  $("#sheet").dispatchEvent(new w.MouseEvent("click", { bubbles: true, clientX: 5, clientY: 5 })); await sleep(500);   // the dimmed background
+  check(!$("#sheet").hasAttribute("open") && JSON.stringify((await api("/plan?days=" + days.join(","))).days.map(d => [d.plan && d.plan.title, d.made])) === planBefore,
+    "tapping outside closes it and changes nothing");
+  $("#sheet").replaceChildren(); await sleep(300);     // the closed sheet still holds its rows: wait for the new ones
+  click([...w.document.querySelectorAll("#view .dayrow")][1]); await waitFor(() => /Sides/.test(sheet()));
   click(btn("More sides…")); await waitFor(() => /Other ideas/.test(sheet()));
   check(/Other ideas/.test(sheet()) && /Mashed potatoes/.test(sheet()) && /Search or type a side/.test($("#sheet input").placeholder), "the side picker offers other ideas");
   $("#sheet").removeAttribute("open");
@@ -87,11 +94,14 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   check(!!btn("What we keep", $("#sheet")), "Meals & family has What we keep");
   check(/Our sides \(\d+\)/.test(sheet()), "Meals & family has Our sides, apart from Our meals");
   check(/Planning rules \(0\)/.test(sheet()) && /Just tell Ollie/.test(sheet()), "Meals & family has Planning rules, with how to add one");
-  click(btn("Done", $("#sheet"))); await sleep(300);
+  click($("#sheet .sheet-x")); await sleep(300);
   const rule = await api("/plan-rules", { method: "POST", body: JSON.stringify({ text: "Sundays: 4 or 5 stars, hard to make", days: [6], min_stars: 4, effort: ["hard"] }) });
   click(btn("Meals & family")); await waitFor(() => /Planning rules \(1\)/.test(sheet()));
   check(/Sundays: 4 or 5 stars, hard to make/.test(sheet()) && /Sundays · 4\+ stars · hard/.test(sheet()), "a saved rule shows with what it checks");
-  click(btn("Tell Ollie a rule", $("#sheet"))); await waitFor(() => !!$("#view textarea"));
+  click(btn("Tell Ollie a rule", $("#sheet"))); await waitFor(() => /Choose your name/.test(view()));
+  check(/Everyone has their own chat with Ollie/.test(view()) && !$("#view textarea"), "with no name on this phone, the chat asks who it is first");
+  w.localStorage.setItem("who", JSON.stringify("Sean")); tab("dinner"); await sleep(300); tab("chat");
+  await waitFor(() => !!$("#view textarea"));
   check(!$("#sheet").hasAttribute("open") && $("#view textarea").value === "New rule: ", "'Tell Ollie a rule' opens the chat ready to type");
   await fetch(`${BASE}/v1/plan-rules/${rule.id}`, { method: "DELETE", headers: { Authorization: "Bearer " + TOKEN } });
 

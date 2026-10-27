@@ -19,7 +19,7 @@ below are kept and come back with `python -m app.plan pantry on` (`pantry off` h
 |---|---|
 | **Dinner** | Tonight's meal and one Monday-to-Sunday week at a time (dates on top, arrows or a swipe to move between weeks, up to 8 back and 4 ahead; one button plans, fills or replans just the week on show, from today on).  Mark a day made (or ordered), rate it with stars, set easy/medium/hard, add a note, swap in something easier, or get "what can we make tonight?" ideas from what's on hand. |
 | **List** | Shopping list grouped by store section, with weekly-ad sale prices matched to what's on the list. "Done shopping" moves the bought items into the pantry. |
-| **Chat** | Ask about the pantry, the plan or the list, and ask Ollie to change them. Each proposed change appears as a button, with a confirmation where it is destructive. |
+| **Chat** | Ask about the pantry, the plan or the list, and ask Ollie to change them. Each proposed change appears as a button, with a confirmation where it is destructive. Everyone has their own conversation with Ollie, by the name the phone posts as ("Chatting as Sean (change)"); what Ollie changes is still the family's. Tidy, not private: anyone can switch names. |
 | **Add (camera)** | Photograph a shelf, the fridge or a receipt. The photos are read by a vision model into a list of detected items. |
 | **Review** | Check what the photos found (edit, delete, add, merge with an existing item) before anything enters the pantry. |
 | **Pantry** | Everything on hand, by location, with search, bulk select and a Trash you can restore from. |

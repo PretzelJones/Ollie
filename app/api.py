@@ -1088,13 +1088,13 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     # ------------------------------------------------------------- chat
     @app.get("/v1/chat", dependencies=api)
     @synced
-    def chat_history(thread: str = "main", c=Depends(conn_dep)):
-        return {"messages": core.chat_list(c, thread=thread)}
+    def chat_history(thread: str = "main", who: str | None = None, c=Depends(conn_dep)):
+        return {"messages": core.chat_list(c, thread=thread, owner=who)}
 
     @app.delete("/v1/chat", dependencies=api)
     @synced
-    def chat_clear(thread: str = "main", c=Depends(conn_dep)):
-        return {"removed": core.chat_clear(c, thread)}
+    def chat_clear(thread: str = "main", who: str | None = None, c=Depends(conn_dep)):
+        return {"removed": core.chat_clear(c, thread, owner=who)}
 
     @app.delete("/v1/chat/{message_id}", dependencies=api)
     @synced
@@ -1116,7 +1116,7 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
         """Saves the message and the AI's answer. If the AI can't be reached, the message is kept and `error` says why."""
         with lock:
             thread = "add" if body.context == "add" else "main"
-            history = core.chat_list(conn, limit=12, thread=thread)
+            history = core.chat_list(conn, limit=12, thread=thread, owner=body.author)       # only this person's conversation
             mine = core.chat_add(conn, role="user", text=body.text, author=body.author, thread=thread)
             capped = settings.daily_chat_cap > 0 and core.calls_today(conn, "chat") >= settings.daily_chat_cap
             prompt = None if capped else chatmod.build_prompt(conn, history, mine["text"], mine["author"], settings.assistant_name,
@@ -1132,7 +1132,7 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
             core.log_usage(conn, feature="chat", model=usage["model"], input_tokens=usage["input_tokens"],
                            output_tokens=usage["output_tokens"], est_cost=0.0)
             reply = core.chat_add(conn, role="assistant", text=text or "…", actions=chatmod.resolve_actions(conn, raw), thread=thread,
-                                 reply_to=mine["id"])
+                                 reply_to=mine["id"], owner=mine["author"])
         return {"message": mine, "reply": reply, "error": None}
 
     # --------------------------------------------------------- batches

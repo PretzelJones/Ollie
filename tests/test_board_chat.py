@@ -71,19 +71,19 @@ def test_chat_api_saves_both_sides(settings):
         r = c.post("/v1/chat", json={"text": "we're out of eggs", "author": "Sean"}, headers=H).json()
         assert r["error"] is None and r["reply"]["text"] == "Add eggs?"
         assert r["reply"]["actions"][0]["type"] == "board_add"
-        msgs = c.get("/v1/chat", headers=H).json()["messages"]
+        msgs = c.get("/v1/chat?who=Sean", headers=H).json()["messages"]
         assert [m["role"] for m in msgs] == ["user", "assistant"]
         assert c.post(f"/v1/chat/{r['reply']['id']}/resolve", headers=H).json() == {"ok": True}
-        assert c.get("/v1/chat", headers=H).json()["messages"][1]["actions"] == []
-        c.post("/v1/chat", json={"text": "and milk"}, headers=H)
+        assert c.get("/v1/chat?who=Sean", headers=H).json()["messages"][1]["actions"] == []
+        c.post("/v1/chat", json={"text": "and milk", "author": "Sean"}, headers=H)
         assert "Sean: we're out of eggs" in fake.prompts[-1]                # earlier turns go along
         gone = c.delete(f"/v1/chat/{r['message']['id']}", headers=H).json()       # one message, and Ollie's answer to it
         assert gone == {"ok": True, "removed": [r["message"]["id"], r["reply"]["id"]]}
         assert c.delete(f"/v1/chat/{r['message']['id']}", headers=H).status_code == 404
-        assert [m["text"] for m in c.get("/v1/chat", headers=H).json()["messages"]] == ["and milk", "Add eggs?"]
-        last = c.get("/v1/chat", headers=H).json()["messages"][-1]
+        assert [m["text"] for m in c.get("/v1/chat?who=Sean", headers=H).json()["messages"]] == ["and milk", "Add eggs?"]
+        last = c.get("/v1/chat?who=Sean", headers=H).json()["messages"][-1]
         assert c.delete(f"/v1/chat/{last['id']}", headers=H).json()["removed"] == [last["id"]]          # Ollie's alone
-        assert c.delete("/v1/chat", headers=H).json()["removed"] == 1
+        assert c.delete("/v1/chat?who=Sean", headers=H).json()["removed"] == 1
 
 
 def test_chat_api_when_ai_fails(settings):
@@ -258,10 +258,42 @@ def test_chat_sees_and_changes_sides(conn):
 
 def test_clearing_an_older_message_takes_the_answers_right_after_it(conn):
     a = core.chat_add(conn, role="user", text="what's for dinner?", author="Sean")
-    b = core.chat_add(conn, role="assistant", text="Tacos.")
-    c2 = core.chat_add(conn, role="assistant", text="Or soup.")
+    b = core.chat_add(conn, role="assistant", text="Tacos.", owner="Sean")
+    c2 = core.chat_add(conn, role="assistant", text="Or soup.", owner="Sean")
     d = core.chat_add(conn, role="user", text="thanks", author="Sean")
-    e = core.chat_add(conn, role="assistant", text="Anytime.", reply_to=d["id"])
+    e = core.chat_add(conn, role="assistant", text="Anytime.", reply_to=d["id"], owner="Sean")
     assert core.chat_delete(conn, a["id"]) == [a["id"], b["id"], c2["id"]]
-    assert [m["text"] for m in core.chat_list(conn)] == ["thanks", "Anytime."]
+    assert [m["text"] for m in core.chat_list(conn, owner="Sean")] == ["thanks", "Anytime."]
     assert core.chat_delete(conn, d["id"]) == [d["id"], e["id"]] and core.chat_delete(conn, 999) == []
+
+
+def test_everyone_has_their_own_chat_with_ollie(settings):
+    fake = chat.FakeChat(reply="OK!")
+    with TestClient(create_app(settings, chatter=fake)) as c:
+        c.post("/v1/chat", json={"text": "plan tacos for Friday", "author": "Sean"}, headers=H)
+        c.post("/v1/chat", json={"text": "is there milk?", "author": "Elizabeth"}, headers=H)
+        assert "plan tacos" not in fake.prompts[-1]                           # Ollie only reads your own conversation
+        c.post("/v1/chat", json={"text": "and Saturday?", "author": "sean"}, headers=H)
+        assert "plan tacos for Friday" in fake.prompts[-1] and "milk" not in fake.prompts[-1]
+        mine = lambda who: [m["text"] for m in c.get(f"/v1/chat?who={who}", headers=H).json()["messages"]]
+        assert mine("Sean") == ["plan tacos for Friday", "OK!", "and Saturday?", "OK!"]
+        assert mine("Elizabeth") == ["is there milk?", "OK!"] and mine("Emma") == []
+        assert c.delete("/v1/chat?who=Sean", headers=H).json()["removed"] == 4      # clearing yours leaves everyone else's
+        assert mine("Sean") == [] and mine("Elizabeth") == ["is there milk?", "OK!"]
+
+
+def test_the_shared_chat_is_split_by_who_wrote_it(tmp_path):
+    """Before everyone had their own chat: each message goes to its writer, and Ollie's answers go along with it."""
+    path = tmp_path / "old.db"
+    old = db.connect(path)
+    old.execute("ALTER TABLE chat_messages DROP COLUMN owner")
+    rows = [("user", "Sean", "dinner?", None), ("assistant", None, "Tacos.", None), ("assistant", None, "Or soup.", None),
+            ("user", "Elizabeth", "milk?", None), ("assistant", None, "Yes.", 4), ("user", None, "hi", None), ("assistant", None, "Hello.", 6)]
+    for i, (role, author, text, reply_to) in enumerate(rows, 1):
+        old.execute("INSERT INTO chat_messages(id,role,author,text,created_at,thread,reply_to) VALUES(?,?,?,?,?,?,?)",
+                    (i, role, author, text, "2026-10-01T12:00:00", "main", reply_to))
+    old.close()
+    conn = db.connect(path)
+    assert [m["text"] for m in core.chat_list(conn, owner="Sean")] == ["dinner?", "Tacos.", "Or soup."]
+    assert [m["text"] for m in core.chat_list(conn, owner="Elizabeth")] == ["milk?", "Yes."]
+    assert [m["text"] for m in core.chat_list(conn)] == ["hi", "Hello."]

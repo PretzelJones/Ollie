@@ -288,6 +288,18 @@ def _migrate(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE chat_messages ADD COLUMN thread TEXT NOT NULL DEFAULT 'main'")    # 'add' = Ask Ollie on the Add screens
     if "reply_to" not in {r[1] for r in conn.execute("PRAGMA table_info(chat_messages)")}:
         conn.execute("ALTER TABLE chat_messages ADD COLUMN reply_to INTEGER")     # Ollie's answer: the message it answers
+    if "owner" not in {r[1] for r in conn.execute("PRAGMA table_info(chat_messages)")}:
+        # Whose conversation it is (each person chats with Ollie on their own): someone's message is theirs, and Ollie's
+        # answer belongs to whoever it answered (older answers: the last person to write before it). NULL = no name given.
+        conn.execute("ALTER TABLE chat_messages ADD COLUMN owner TEXT")
+        last: dict[str, str | None] = {}
+        for r in conn.execute("SELECT id, role, author, thread, reply_to FROM chat_messages ORDER BY id").fetchall():
+            if r["role"] == "user":
+                owner = last[r["thread"]] = r["author"]
+            else:
+                linked = conn.execute("SELECT author FROM chat_messages WHERE id=?", (r["reply_to"],)).fetchone() if r["reply_to"] else None
+                owner = linked["author"] if linked else last.get(r["thread"])
+            conn.execute("UPDATE chat_messages SET owner=? WHERE id=?", (owner, r["id"]))
     cols = {r[1] for r in conn.execute("PRAGMA table_info(ad_items)")}
     if "url" not in cols:
         conn.execute("ALTER TABLE ad_items ADD COLUMN url TEXT")                 # the product's own page, when the ad has one

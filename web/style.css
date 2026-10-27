@@ -367,3 +367,6 @@ button.linkish.week-back { display: block; margin: 4px auto 0; font-size: .9rem;
 @keyframes slide-r { from { transform: translateX(36px); opacity: .2; } }
 @keyframes slide-l { from { transform: translateX(-36px); opacity: .2; } }
 @media (prefers-reduced-motion: reduce) { .slide-from-right, .slide-from-left { animation: none; } }
+
+/* The ✕ that closes a sheet without changing anything */
+.icon-btn.sheet-x { flex: none; border-radius: 999px; background: var(--bg); border: 1px solid var(--line); color: var(--ink); }

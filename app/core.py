@@ -1072,27 +1072,36 @@ def shop_finish(conn, pantry: list[dict]) -> dict:
 # ---------------------------------------------------------------- chat
 
 CHAT_THREADS = ("main", "add")           # the Ollie tab, and the small chat on the Add screens (kept apart)
+# Each person has their own conversation with Ollie (by the name they post as); what Ollie changes is still the family's.
+
+
+def _owner(v) -> tuple[str, tuple]:
+    """SQL matching one person's messages (any case), or the no-name ones."""
+    v = _author(v)
+    return ("owner = ? COLLATE NOCASE", (v,)) if v else ("owner IS NULL", ())
 
 
 def _thread(v) -> str:
     return v if v in CHAT_THREADS else "main"
 
 
-def chat_list(conn, *, limit: int = 60, thread: str = "main") -> list[dict]:
-    rows = [dict(r) for r in conn.execute("SELECT * FROM chat_messages WHERE thread=? ORDER BY id DESC LIMIT ?",
-                                          (_thread(thread), limit))][::-1]
+def chat_list(conn, *, limit: int = 60, thread: str = "main", owner: str | None = None) -> list[dict]:
+    who, args = _owner(owner)
+    rows = [dict(r) for r in conn.execute(f"SELECT * FROM chat_messages WHERE thread=? AND {who} ORDER BY id DESC LIMIT ?",
+                                          (_thread(thread), *args, limit))][::-1]
     for r in rows:
         r["actions"] = json.loads(r["actions"]) if r["actions"] else []
     return rows
 
 
 def chat_add(conn, *, role: str, text: str, author: str | None = None, actions: list[dict] | None = None,
-             thread: str = "main", reply_to: int | None = None) -> dict:
+             thread: str = "main", reply_to: int | None = None, owner: str | None = None) -> dict:
     text = (text or "").strip()[:4000]
     if not text:
         raise PantryError("write a message")
-    cur = conn.execute("INSERT INTO chat_messages(role,author,text,actions,created_at,thread,reply_to) VALUES(?,?,?,?,?,?,?)",
-                       (role, _author(author), text, json.dumps(actions) if actions else None, now(), _thread(thread), reply_to))
+    cur = conn.execute("INSERT INTO chat_messages(role,author,text,actions,created_at,thread,reply_to,owner) VALUES(?,?,?,?,?,?,?,?)",
+                       (role, _author(author), text, json.dumps(actions) if actions else None, now(), _thread(thread), reply_to,
+                        _author(owner if owner is not None else author)))
     r = dict(conn.execute("SELECT * FROM chat_messages WHERE id=?", (cur.lastrowid,)).fetchone())
     r["actions"] = actions or []
     return r
@@ -1105,13 +1114,15 @@ def chat_resolve(conn, message_id: int) -> bool:
 def chat_delete(conn, message_id: int) -> list[int]:
     """Remove a message. Someone's message takes Ollie's answer to it along (older answers, saved before replies were
     linked, are the Ollie messages right after it). Returns the ids removed; empty if there was no such message."""
-    m = conn.execute("SELECT id, role, thread FROM chat_messages WHERE id=?", (message_id,)).fetchone()
+    m = conn.execute("SELECT id, role, thread, owner FROM chat_messages WHERE id=?", (message_id,)).fetchone()
     if m is None:
         return []
     ids = [m["id"]]
     if m["role"] == "user":
         ids += [r[0] for r in conn.execute("SELECT id FROM chat_messages WHERE reply_to=?", (m["id"],))]
-        for r in conn.execute("SELECT id, role, reply_to FROM chat_messages WHERE thread=? AND id>? ORDER BY id", (m["thread"], m["id"])):
+        who, args = _owner(m["owner"])
+        for r in conn.execute(f"SELECT id, role, reply_to FROM chat_messages WHERE thread=? AND {who} AND id>? ORDER BY id",
+                              (m["thread"], *args, m["id"])):
             if r["role"] != "assistant" or r["reply_to"] is not None:
                 break
             ids.append(r["id"])
@@ -1119,8 +1130,10 @@ def chat_delete(conn, message_id: int) -> list[int]:
     return sorted(set(ids))
 
 
-def chat_clear(conn, thread: str = "main") -> int:
-    return conn.execute("DELETE FROM chat_messages WHERE thread=?", (_thread(thread),)).rowcount
+def chat_clear(conn, thread: str = "main", owner: str | None = None) -> int:
+    """Clear one person's conversation; everyone else's stays."""
+    who, args = _owner(owner)
+    return conn.execute(f"DELETE FROM chat_messages WHERE thread=? AND {who}", (_thread(thread), *args)).rowcount
 
 
 # --------------------------------------------------------------- usage

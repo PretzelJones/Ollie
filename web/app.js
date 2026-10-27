@@ -251,7 +251,7 @@ async function checkinSheet(cookId, ctx) {
   } }, h("summary", { style: "margin-top:8px;cursor:pointer" }, v.candidates.length ? "Something else ran out?" : "Pick from the pantry"));
   const P = state.pantry;
   const who = v.auto ? "Marked made at 8 PM" : v.made_by ? `${takeout ? "Ordered" : "Made"} · ${v.made_by}` : (takeout ? "Ordered" : "Made");
-  fill(sheet, h("h2", { style: "margin-top:0" }, v.name),
+  fill(sheet, h("div", { class: "row sheet-head" }, h("h2", { class: "grow", style: "margin:0;outline:none", tabindex: "-1", autofocus: true }, v.name), closeBtn(close)),
     h("div", { class: "tag" }, `${dayLabel(v.day)} · ${who}`),
     takeout || !P ? null : [
       h("div", { class: "sec-title", style: "margin-top:12px" }, "Taken out of the pantry"),
@@ -274,8 +274,8 @@ async function checkinSheet(cookId, ctx) {
           if (v.meal_id && !takeout && effort !== (v.effort || "")) await api(`/meals/${v.meal_id}`, { method: "PATCH", body: { effort } });
           if (note && note.value !== (v.note ?? "")) await api(`/plan/${v.day}/note`, { method: "PATCH", body: { note: note.value || null } });
           await api(`/cooked/${v.id}/reviewed`, { method: "POST" });
-          toast(ran.size ? `Updated the pantry: ${ran.size} used up` : "Thanks!"); close();
-        } catch (e) { toast(e.message); } } }, "Done")),
+          toast(ran.size ? `Updated the pantry: ${ran.size} used up` : "Saved"); close();
+        } catch (e) { toast(e.message); } } }, "Save")),
     h("div", { class: "row", style: "margin-top:10px" },
       h("button", { class: "grow", onclick: async () => {
         const what = takeout ? `Mark ${v.name} as not ordered after all?` : P ? `${v.name} wasn't made? Everything it took goes back in the pantry.` : `Mark ${v.name} as not made?`;
@@ -452,7 +452,7 @@ async function mealsSheet() {
   state.mealsOpen = true;
   const family = await familySection(), reminder = await reminderCard();
   fill(sheet, h("div", { class: "row" }, h("h2", { class: "grow", style: "margin:0" }, "Meals & family"),
-      h("button", { onclick: () => { state.mealsOpen = false; sheet.close(); } }, "Done")),
+      closeBtn(() => { state.mealsOpen = false; sheet.close(); })),
     family,
     state.pantry ? null : h("button", { class: "action-row card", onclick: () => kitchenSheet(mealsSheet) },
       h("span", { class: "grow" }, "What we keep", h("span", { class: "sub wrap" }, "Always on hand, and extras to use up")), h("span", { class: "chev", "aria-hidden": "true" }, "›")),
@@ -752,7 +752,7 @@ async function kitchenSheet(back) {
     .filter(n => !K.on_hand.some(x => x.toLowerCase() === n.toLowerCase()));
   fill(sheet, h("div", { class: "row" }, back ? h("button", { class: "back-link", onclick: back }, "‹ Back") : null,
       h("h2", { class: "grow", style: "margin:0" + (back ? ";text-align:center" : "") }, "What we keep"),
-      back ? null : h("button", { onclick: () => sheet.close() }, "Done")),
+      back ? null : closeBtn(() => sheet.close())),
     h("div", { class: "sec-title", style: "margin-top:12px" }, "Always on hand"),
     h("p", { class: "sub wrap", style: "margin:2px 0 6px" }, "Never suggested as something to buy. Spices, oil and the like are already left out."),
     h("div", { class: "chips" }, K.on_hand.length ? K.on_hand.map(n => chip(n, "/kitchen/on-hand")) : h("span", { class: "sub" }, "Nothing yet.")),
@@ -928,7 +928,7 @@ async function daySheet(d, W, days, i, go) {
   try { meals = (await api("/meals")).meals; } catch { /* typing your own still works */ }
   // The title takes the sheet's first focus, so Done doesn't open with a focus ring around it.
   const head = h("div", { class: "row" }, h("h2", { class: "grow", style: "margin:0;outline:none", tabindex: "-1", autofocus: true }, dayName(d.day, i)),
-    h("button", { onclick: close }, "Done"));
+    closeBtn(close));
   if (!p) {
     fill(sheet, head, h("p", { class: "sub wrap", style: "margin:2px 0 12px" }, "Nothing planned yet."),
       ollieArea,
@@ -1219,10 +1219,18 @@ async function pickWho() {
 async function ensureWho() { return savedWho() || pickWho(); }
 
 /* "Posting as Sean" under the title of the Board and Chat tabs; tap to switch. */
-function whoChip(rerender) {
+function whoChip(rerender, as = "Posting as") {
   const n = savedWho();
   return h("button", { class: "linkish", style: "display:block;margin:2px 0 8px", onclick: async () => { if (await pickWho()) rerender(); } },
-    n ? `Posting as ${n} (change)` : "Who's this? Tap to choose your name");
+    n ? `${as} ${n} (change)` : "Who's this? Tap to choose your name");
+}
+
+/* Each person has their own conversation with Ollie, by the name this phone posts as. */
+function chatPath(thread = "main") {
+  const q = new URLSearchParams();
+  if (thread !== "main") q.set("thread", thread);
+  if (savedWho()) q.set("who", savedWho());
+  return "/chat" + (q.toString() ? "?" + q : "");
 }
 
 function when(ts) {
@@ -1365,6 +1373,8 @@ function holdToPick(m) {
 function unpick() { chat.selected = null; chat.draft = $("#view textarea")?.value || ""; renderChat(false); }
 const copyIcon = () => svgIcon('<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>', "cam-icon");
 const closeIcon = () => svgIcon('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>', "cam-icon");
+/* The ✕ at the top right of a sheet: closes it and changes nothing. A tap on the dimmed background does the same. */
+const closeBtn = onclick => h("button", { class: "icon-btn sheet-x", "aria-label": "Close", title: "Close", onclick }, closeIcon());
 
 function bubble(m, mini = false) {
   const mine = m.role === "user";
@@ -1414,7 +1424,8 @@ async function miniChat() {
   const sheet = $("#sheet");
   const opening = !chat.mini || !sheet.open;
   chat.mini = true;
-  if (!chat.addMessages || opening) { try { chat.addMessages = (await api("/chat?thread=add")).messages; } catch (e) { toast(e.message); chat.mini = false; return; } }
+  if (chat.owner !== savedWho()) { chat.messages = chat.addMessages = null; chat.owner = savedWho(); }    // someone else on this phone
+  if (!chat.addMessages || opening) { try { chat.addMessages = (await api(chatPath("add"))).messages; } catch (e) { toast(e.message); chat.mini = false; return; } }
   const recent = chat.addMessages.slice(-8);
   const box = h("textarea", { rows: 2, placeholder: "e.g. The sauce is 2 jars, not 1", "aria-label": "Message to " + assistant.name, enterkeyhint: "send",
     onkeydown: ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); go(); } } });
@@ -1424,7 +1435,7 @@ async function miniChat() {
   fill(sheet, h("div", { class: "row" }, h("h2", { class: "grow", style: "margin:0" }, "Ask " + assistant.name),
       chat.addMessages.length ? h("button", { class: "linkish", onclick: async () => {
         if (!confirm("Clear this conversation?")) return;
-        try { await api("/chat?thread=add", { method: "DELETE" }); chat.addMessages = []; miniChat(); } catch (e) { toast(e.message); } } }, "Clear") : null,
+        try { await api(chatPath("add"), { method: "DELETE" }); chat.addMessages = []; miniChat(); } catch (e) { toast(e.message); } } }, "Clear") : null,
       h("button", { onclick: close }, "Close")),
     h("p", { class: "sub wrap", style: "margin:4px 0 0" }, `Ask a question, or tell ${assistant.name} what to fix.`),
     h("div", { class: "chatlog mini" }, recent.map(m => bubble(m, true)),
@@ -1439,8 +1450,15 @@ async function miniChat() {
 
 async function renderChat(reload = true) {
   const view = $("#view");
+  if (!savedWho()) {                                   // whose chat is it? Ask before showing anyone's
+    fill(view, h("h1", {}, "Ask " + assistant.name),
+      h("p", { class: "muted wrap" }, `Everyone has their own chat with ${assistant.name}. Who's this?`),
+      h("button", { class: "primary", style: "width:100%", onclick: async () => { if (await pickWho()) renderChat(); } }, "Choose your name"));
+    return;
+  }
+  if (chat.owner !== savedWho()) { chat.messages = chat.addMessages = null; chat.owner = savedWho(); chat.selected = null; }
   if (!chat.messages || (reload && !chat.waiting)) {
-    try { chat.messages = (await api("/chat")).messages; } catch (e) { fill(view, h("p", {}, e.message)); return; }
+    try { chat.messages = (await api(chatPath())).messages; } catch (e) { fill(view, h("p", {}, e.message)); return; }
   }
   const box = h("textarea", { rows: 2, placeholder: state.pantry ? "Ask anything about food, the pantry or the list" : "Ask anything about dinner or the list", "aria-label": "Message", enterkeyhint: "send",
     onkeydown: ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); go(); } } });
@@ -1458,9 +1476,9 @@ async function renderChat(reload = true) {
   const stick = reload || !prev || prev.scrollHeight - prev.scrollTop - prev.clientHeight < 80, was = prev ? prev.scrollTop : 0;
   fill(view, h("div", { class: "row" }, h("h1", { class: "grow" }, "Ask " + assistant.name),
       chat.messages.length ? h("button", { onclick: async () => {
-        if (!confirm("Clear the whole chat?")) return;
-        try { await api("/chat", { method: "DELETE" }); chat.messages = []; renderChat(); } catch (e) { toast(e.message); } } }, "Clear") : null),
-    whoChip(() => renderChat(false)),
+        if (!confirm("Clear your whole chat? Everyone else's stays.")) return;
+        try { await api(chatPath(), { method: "DELETE" }); chat.messages = []; renderChat(); } catch (e) { toast(e.message); } } }, "Clear") : null),
+    whoChip(() => renderChat(), "Chatting as"),
     h("div", { class: "chatscroll" },
       earlier.length ? h("details", { class: "earlier" }, h("summary", {}, `Earlier (${earlier.length})`), h("div", { class: "chatlog" }, earlier.map(m => bubble(m)))) : null,
       recent.length ? h("p", { class: "muted", style: "font-size:.85rem;margin:0" }, "Press and hold a message to clear it.")
@@ -2230,6 +2248,14 @@ function clock(hhmm) {
 }
 
 async function refreshBadge() { try { updateBadge((await api("/batches?status=review")).batches); } catch { /* offline */ } }
+
+// A tap on the dimmed background closes a sheet that has a ✕, the same way (sheets without one hold something being typed).
+$("#sheet").addEventListener("click", ev => {
+  const sheet = ev.currentTarget, r = sheet.getBoundingClientRect();
+  if (ev.target !== sheet || (ev.clientX >= r.left && ev.clientX <= r.right && ev.clientY >= r.top && ev.clientY <= r.bottom)) return;
+  const x = sheet.querySelector(".sheet-x");
+  if (x) x.click();
+});
 
 if ("serviceWorker" in navigator && window.isSecureContext) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
