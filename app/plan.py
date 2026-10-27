@@ -182,6 +182,22 @@ def set_fixed_day(conn, weekday: int, title: str, options=(), kind: str = "takeo
     return fixed[str(weekday)]
 
 
+def add_request(conn, text: str, author: str | None = None) -> dict:
+    """Something the family asked Ollie for that the app can't do yet: kept for whoever builds the app (open until done)."""
+    text = " ".join((text or "").split())[:400]
+    if not text:
+        raise core.PantryError("say what you'd like")
+    reqs = get_setting(conn, "feature_requests", [])
+    r = {"id": max((x["id"] for x in reqs), default=0) + 1, "text": text, "author": (author or "")[:40] or None,
+         "created_at": core.now(), "done": False}
+    set_setting(conn, "feature_requests", reqs + [r])
+    return r
+
+
+def list_requests(conn, open_only: bool = True) -> list[dict]:
+    return [r for r in get_setting(conn, "feature_requests", []) if not (open_only and r.get("done"))]
+
+
 def clear_fixed_day(conn, weekday: int) -> bool:
     fixed = dict(fixed_days(conn))
     gone = fixed.pop(str(weekday), None) is not None

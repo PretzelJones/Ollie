@@ -133,6 +133,11 @@ class NewPlanRule(BaseModel):
     months: list[int] = []
 
 
+class NewRequest(BaseModel):
+    text: str
+    author: str | None = None
+
+
 class FixedNight(BaseModel):
     title: str
     options: list[str] = []
@@ -648,6 +653,16 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @synced
     def new_plan_rule(body: NewPlanRule, c=Depends(conn_dep)):
         return plan.add_plan_rule(c, **body.model_dump())
+
+    @app.post("/v1/requests", dependencies=api, status_code=201)
+    @synced
+    def new_request(body: NewRequest, c=Depends(conn_dep)):
+        return plan.add_request(c, body.text, body.author)
+
+    @app.get("/v1/requests", dependencies=api)
+    @synced
+    def list_requests(c=Depends(conn_dep)):
+        return {"requests": plan.list_requests(c)}
 
     @app.put("/v1/plan-fixed/{weekday}", dependencies=api)
     @synced

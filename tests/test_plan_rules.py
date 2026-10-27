@@ -195,3 +195,18 @@ def test_fixed_night_api(client):
     assert r.status_code == 200 and r.json() == {"title": "Pizza Friday!", "kind": "takeout", "options": []}
     assert client.delete("/v1/plan-fixed/4", headers=H).status_code == 200
     assert client.delete("/v1/plan-fixed/4", headers=H).status_code == 404
+
+
+def test_a_request_for_something_the_app_cannot_do_is_kept(conn):
+    out = chat.resolve_actions(conn, [{"type": "request_feature", "text": "  Fish at most once a week "}, {"type": "request_feature", "text": ""}])
+    assert [a["type"] for a in out] == ["request_add"] and out[0]["text"] == "Fish at most once a week"
+    assert chat.resolve_actions(conn, [{"type": "request_feature", "text": "x"}], ask_only=True) == []      # only Sean and Elizabeth
+    r = plan.add_request(conn, out[0]["text"], "Sean")
+    assert plan.list_requests(conn) == [r] and r["author"] == "Sean" and not r["done"]
+    assert '"type":"request_feature"' in chat.build_prompt(conn, [], "hi", "Sean")
+
+
+def test_requests_api(client):
+    from tests.conftest import H
+    assert client.post("/v1/requests", json={"text": "Fish at most once a week", "author": "Sean"}, headers=H).status_code == 201
+    assert client.get("/v1/requests", headers=H).json()["requests"][0]["text"] == "Fish at most once a week"

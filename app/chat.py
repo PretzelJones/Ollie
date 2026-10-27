@@ -128,7 +128,10 @@ REST_FORMAT = (
     "the same dinner every week on that day, set without planning rules (pizza night, taco Tuesday). Use this, NOT a planning "
     "rule, for \"every Friday is X\" or when a fixed night should change. title = what the plan shows (\"Pizza Friday!\"); options = "
     "places or dinners that take turns on that night (empty = always just the title); replaces what that day had\n"
-    '  {"type":"clear_fixed_night","weekday":"Monday".."Sunday"}  that day is planned like any other again'
+    '  {"type":"clear_fixed_night","weekday":"Monday".."Sunday"}  that day is planned like any other again\n'
+    '  {"type":"request_feature","text":str}  ONLY when they ask for something none of the types above can do (a rule the app '
+    "can't apply, a new kind of button). Never say a change is made or saved unless one of the types above makes it. Say plainly "
+    "that the app can't do it yet and offer this; text = what they want, in a sentence or two, with the details the builder needs"
 )
 
 ADD_FORMAT = (
@@ -477,6 +480,9 @@ def resolve_actions(conn, raw, ask_only: bool = False) -> list[dict]:
             if str(wd) in plan.fixed_days(conn):
                 out.append({"type": "fixed_clear", "weekday": wd, "label": f"Plan {core.WEEKDAYS[wd]} like any other night",
                             "confirm": f"Stop having {plan.fixed_days(conn)[str(wd)]['title']} every {core.WEEKDAYS[wd]}?"})
+        elif kind == "request_feature" and _text(a.get("text"), 400):
+            t = _text(a["text"], 400)
+            out.append({"type": "request_add", "text": t, "label": "Ask for this to be built"})
         elif kind == "remove_plan_rule":
             r = next((r for r in plan.list_plan_rules(conn) if r["id"] == _int(a.get("id"))), None)
             if r:
