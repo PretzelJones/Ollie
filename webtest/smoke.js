@@ -311,14 +311,18 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   const hold = el => el.dispatchEvent(new w.MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 50 }));
   hold([...w.document.querySelectorAll("#view .chatlog .msg")].pop()); await sleep(700);         // not just the first one
   const own = w.document.querySelector("#view button.msgdel.danger");
-  check(own && own.textContent === "Clear" && w.document.querySelector("#view .msg.picked") === [...w.document.querySelectorAll("#view .chatlog .msg")].pop(),
-    "holding Ollie's last message offers just Clear");
+  check(own && own.getAttribute("aria-label") === "Clear this message" && w.document.querySelector("#view .msg.picked") === [...w.document.querySelectorAll("#view .chatlog .msg")].pop(),
+    "holding Ollie's last message offers Clear for just that one");
+  click(w.document.querySelector('#view .msgmenu button[aria-label="Cancel"]')); await sleep(300);
+  check(!w.document.querySelector("#view .msgmenu"), "Cancel closes the buttons");
+  hold([...w.document.querySelectorAll("#view .chatlog .msg")].pop()); await sleep(700);
   const tapEl = el => { for (const t of ["pointerdown", "pointerup", "click"]) el.dispatchEvent(new w.MouseEvent(t, { bubbles: true, clientX: 50, clientY: 50 })); };
   tapEl(w.document.querySelector("#view .msg.picked")); await sleep(700);
   check(!w.document.querySelector("#view .msgmenu"), "a tap puts it back");
   w.document.querySelector("#view .msg.me").dispatchEvent(new w.MouseEvent("pointerdown", { bubbles: true, clientX: 50, clientY: 50 })); await sleep(700);
   const del = w.document.querySelector("#view button.msgdel.danger");
-  check(del && /Clear \(and Ollie's answer\)/.test(del.textContent) && /Copy/.test(view()), "press and hold shows Clear (and Ollie's answer) and Copy");
+  const labels = [...w.document.querySelectorAll("#view .msgmenu button")].map(b => b.getAttribute("aria-label"));
+  check(del && labels.join() === "Clear this and Ollie's answer,Copy,Cancel" && del.querySelector("svg"), `press and hold shows trash, copy and cancel icons (${labels.join(" / ")})`);
   click(del); await sleep(1000);
   check(w.document.querySelectorAll("#view .msg").length === msgCount - 2 && !/we're out of milk/.test(view()) && !/put that on the board/.test(view()),
     "Clear removes the message and Ollie's answer to it");

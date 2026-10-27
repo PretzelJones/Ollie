@@ -1212,10 +1212,13 @@ function holdToPick(m) {
     oncontextmenu: ev => ev.preventDefault(),
     onclick: ev => {
       if (chat.held) { chat.held = false; return; }                  // the click that ends a hold
-      if (chat.selected === m.id && !ev.target.closest("button")) { chat.selected = null; chat.draft = $("#view textarea")?.value || ""; renderChat(false); }
+      if (chat.selected === m.id && !ev.target.closest("button")) unpick();
     },
   };
 }
+function unpick() { chat.selected = null; chat.draft = $("#view textarea")?.value || ""; renderChat(false); }
+const copyIcon = () => svgIcon('<rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.5a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"/>', "cam-icon");
+const closeIcon = () => svgIcon('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>', "cam-icon");
 
 function bubble(m, mini = false) {
   const mine = m.role === "user";
@@ -1228,10 +1231,12 @@ function bubble(m, mini = false) {
       m.actions.map((a, n) => h("button", { class: done.has(n) ? "" : "primary", disabled: done.has(n), onclick: () => runAction(m, n) }, (done.has(n) ? "✓ " : "") + a.label)),
       h("button", { onclick: () => resolveActions(m) }, done.size ? "That's all" : "No thanks")) : null),
     picked ? h("div", { class: "row msgmenu" },
-      h("button", { class: "danger msgdel", onclick: () => deleteMessage(m) }, mine ? `Clear (and ${assistant.name}'s answer)` : "Clear"),
-      h("button", { class: "msgdel", onclick: async () => {
+      h("button", { class: "icon-btn msgdel danger", "aria-label": mine ? `Clear this and ${assistant.name}'s answer` : "Clear this message",
+        title: "Clear", onclick: () => deleteMessage(m) }, trashIcon()),
+      h("button", { class: "icon-btn msgdel", "aria-label": "Copy", title: "Copy", onclick: async () => {
         try { await navigator.clipboard.writeText(m.text); toast("Copied"); } catch { toast("Couldn't copy"); }
-        chat.selected = null; renderChat(false); } }, "Copy")) : null);
+        unpick(); } }, copyIcon()),
+      h("button", { class: "icon-btn msgdel", "aria-label": "Cancel", title: "Cancel", onclick: unpick }, closeIcon())) : null);
 }
 
 async function sendChat(text, context = null) {

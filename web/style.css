@@ -344,3 +344,5 @@ body[data-view="chat"] .composer { position: static; padding: 8px 0 10px; }
 /* press and hold a message: no text selection or iOS callout getting in the way */
 .chatscroll .msg { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .msgmenu { gap: 8px; }
+.msgmenu .icon-btn { border-radius: 999px; background: var(--card); border: 1px solid var(--line); color: var(--ink); }
+.msgmenu .icon-btn.danger { color: var(--bad, #c0392b); }
