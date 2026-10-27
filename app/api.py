@@ -132,6 +132,15 @@ class NewPlanRule(BaseModel):
     not_words: list[str] = []
 
 
+class DaySwap(BaseModel):
+    person: str
+    instead: str
+
+
+class SwapKey(BaseModel):
+    key: str
+
+
 class NewSide(BaseModel):
     name: str
     have: bool = False
@@ -470,7 +479,23 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @synced
     def meals(c=Depends(conn_dep)):
         usual = plan.usual_sides_all(c)
-        return {"meals": [{**m, "usual_sides": usual.get(m["id"], [])} for m in core.list_family_meals(c)]}
+        passed = plan.passed_counts(c)
+        return {"meals": [{**m, "usual_sides": usual.get(m["id"], []), "passed": passed.get(m["id"], 0)} for m in core.list_family_meals(c)]}
+
+    @app.post("/v1/meals/{meal_id}/pass", dependencies=api)
+    @synced
+    def pass_on_meal(meal_id: int, c=Depends(conn_dep)):
+        """Someone turned down this idea ("Pick another"): it comes up less for a month."""
+        try:
+            return {"passed": plan.pass_on(c, meal_id)}
+        except core.PantryError as e:
+            raise HTTPException(404, str(e))
+
+    @app.delete("/v1/meals/{meal_id}/pass", dependencies=api)
+    @synced
+    def forget_meal_passes(meal_id: int, c=Depends(conn_dep)):
+        plan.forget_passes(c, meal_id)
+        return {"passed": 0}
 
     @app.post("/v1/meals/{meal_id}/usual-sides", dependencies=api)
     @synced
@@ -707,6 +732,25 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     def suggest_day(day: str, body: PlanAsk, c=Depends(conn_dep)):
         p = get_planner()
         return plan.suggest(c, body.days[:14], day, planner=Unlocked(p) if p else None, avoid=body.avoid[:30])
+
+    @app.post("/v1/plan/{day}/swaps", dependencies=api)
+    @synced
+    def add_day_swap(day: str, body: DaySwap, c=Depends(conn_dep)):
+        try:
+            return plan.add_day_swap(c, day, body.person, body.instead)
+        except core.PantryError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/v1/plan/{day}/swaps", dependencies=api)
+    @synced
+    def remove_day_swap(day: str, person: str, c=Depends(conn_dep)):
+        return plan.remove_day_swap(c, day, person)
+
+    @app.post("/v1/swap-suggestions/dismiss", dependencies=api)
+    @synced
+    def dismiss_swap(body: SwapKey, c=Depends(conn_dep)):
+        plan.dismiss_swap_suggestion(c, body.key)
+        return {"ok": True}
 
     @app.put("/v1/plan/{day}", dependencies=api)
     @synced

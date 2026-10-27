@@ -110,6 +110,26 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   check(/What we need this week/.test(sheet()), "then shows What we need this week");
   $("#sheet").removeAttribute("open");
 
+  // someone having something else tonight; the same swap on a second night is offered as a rule
+  const swapDays = days.slice(3, 5);
+  for (const d of swapDays) await api(`/plan/${d}`, { method: "PUT", body: JSON.stringify({ meal_id: byName("Tacos").id }) });
+  tab("dinner"); await waitFor(() => $("#view .dayrow"));
+  click([...w.document.querySelectorAll("#view .dayrow")][3]); await waitFor(() => !!btn("Someone's having something else", $("#sheet")));
+  click(btn("Someone's having something else", $("#sheet"))); await waitFor(() => /Having something else/.test(sheet()));
+  click([...w.document.querySelectorAll("#sheet .chip")].find(x => x.textContent === "Brody"));
+  $("#sheet input[type=text]").value = "Chicken nuggets"; click(btn("Save", $("#sheet"))); await waitFor(() => /Brody has Chicken nuggets/.test(sheet()));
+  check(/Brody has Chicken nuggets/.test(sheet()) && /Just this night/.test(sheet()), "a swap for one night shows on the night");
+  check(!(await api("/plan?days=" + days.join(","))).learned_swaps.length, "one swap isn't a pattern yet");
+  $("#sheet").removeAttribute("open");
+  await api(`/plan/${swapDays[1]}/swaps`, { method: "POST", body: JSON.stringify({ person: "Brody", instead: "chicken nuggets" }) });
+  tab("list"); await sleep(300); tab("dinner"); await waitFor(() => !!$("#view .swap-rule"));
+  check($("#view .swap-rule") && /Brody has chicken nuggets with Tacos/.test($("#view .swap-rule").textContent) && /2 nights/.test($("#view .swap-rule").textContent),
+    "the same swap twice: Ollie offers to make it a rule");
+  click(btn("Make it a rule", $("#view .swap-rule"))); await waitFor(() => !$("#view .swap-rule"));
+  const made = (await api("/family")).rules.find(r => r.person === "Brody" && r.keyword === "tacos");
+  check(made && made.swap_text === "chicken nuggets" && made.swap_items.join() === "chicken nuggets" && !$("#view .swap-rule"), "saving it makes the rule and the card goes away");
+  await fetch(`${BASE}/v1/rules/${made.id}`, { method: "DELETE", headers: { Authorization: "Bearer " + TOKEN } });
+
   // the Board: anyone can add, and it lands on the shopping list
   w.localStorage.setItem("who", JSON.stringify("Emma"));
   tab("board"); await waitFor(() => /Board/.test(view()) && !!$("#view input[type=text]"));

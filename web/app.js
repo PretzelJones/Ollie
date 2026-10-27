@@ -384,6 +384,7 @@ const MEAL_KINDS = { home: "Dinners at home", breakfast_dinner: "Breakfast for d
 function swapLines(d) {
   const skip = d.swaps.filter(s => !s.swap_text).map(s => s.person);
   return [d.swaps.filter(s => s.swap_text).map(s => h("span", { class: "sub" }, `${s.person}: ${s.swap_text}`)),
+    (d.day_swaps || []).map(s => h("span", { class: "sub" }, `${s.person}: ${s.instead} (this night)`)),
     skip.length ? h("span", { class: "sub warn" }, `${skip.join(" & ")}: nothing planned for them yet`) : null];
 }
 
@@ -401,6 +402,7 @@ async function renderDinner() {
     review ? reviewCard(review) : null,
     W && W.to_rate && !review && store.get("rateskip", "") !== W.to_rate.day + ":" + W.to_rate.meal_id ? ratePrompt(W.to_rate) : null,
     today && today.plan ? tonightCard(today) : null,
+    W && W.learned_swaps && W.learned_swaps[0] ? swapRuleCard(W.learned_swaps[0]) : null,
     await reminderOffer(),
     done ? null : h("div", { class: "ideas" },
       h("h2", {}, today && today.plan ? "Want something else tonight?" : "Need an idea for tonight?"),
@@ -453,6 +455,19 @@ function didYouMakeIt(d) {
       try { await api(`/plan/${d.day}/not-made`, { method: "POST" }); toast("OK, not tonight"); sheet.close(); renderDinner(); } catch (e) { toast(e.message); } } }, "Not tonight"),
     h("button", { class: "linkish", style: "display:block;margin:14px auto 0", onclick: () => sheet.close() }, "Ask me later"));
   if (!sheet.open) sheet.showModal();
+}
+
+/* The same swap on two nights of one dinner: offer to make it a family rule (or leave it, and not ask again). */
+function swapRuleCard(x) {
+  return h("div", { class: "card tonight swap-rule" },
+    h("div", { class: "tag" }, `${assistant.name} noticed`),
+    h("div", { class: "sugg-name" }, `${x.person} has ${x.instead} with ${x.meal}`),
+    h("span", { class: "sub wrap" }, `That's ${x.times} nights now. Make it a rule so it's planned for, with ${x.instead} on the shopping list?`),
+    h("div", { class: "row", style: "margin-top:12px" },
+      h("button", { class: "primary grow", onclick: async () => {
+        try { await api("/rules", { method: "POST", body: { person: x.person, keyword: x.keyword, swap_text: x.instead, swap_items: [x.instead] } }); toast("Rule saved"); renderDinner(); } catch (e) { toast(e.message); } } }, "Make it a rule"),
+      h("button", { class: "grow", onclick: async () => {
+        try { await api("/swap-suggestions/dismiss", { method: "POST", body: { key: x.key } }); renderDinner(); } catch (e) { toast(e.message); } } }, "No thanks")));
 }
 
 /* A dinner the 8 PM step marked made by itself, from an earlier day: check it, or say it wasn't made. */
@@ -704,6 +719,40 @@ async function kitchenSheet(back) {
 const sidesLine = d => d.sides && d.sides.length ? "with " + d.sides.map(x => x.name.toLowerCase()).join(" and ") : null;
 const SIDE_STATUS = { pantry: "In the pantry", have: "We have it", likely: "Probably have", buy: "Need to buy" };
 
+/* "Someone's having something else tonight": the ones set for this night (✕ takes one off) and a button to add one.
+   The same swap on two nights of the same dinner is offered on the Dinner screen as a rule. */
+function swapsBlock(d, W, days, i, go) {
+  const again = r => daySheet(r, W, days, i, go);
+  return h("div", { class: "swaps" },
+    (d.day_swaps || []).map(s => h("div", { class: "rowx side-row" },
+      h("span", { class: "name" }, `${s.person} has ${s.instead}`, h("span", { class: "sub" }, "Just this night")),
+      h("button", { class: "reg-x", "aria-label": `Take off ${s.person}'s swap`, onclick: async () => {
+        try { again(await api(`/plan/${d.day}/swaps?person=${encodeURIComponent(s.person)}`, { method: "DELETE" })); } catch (e) { toast(e.message); } } }, "✕"))),
+    h("button", { class: "side-more", style: "width:100%;margin-top:4px", onclick: () => swapSheet(d, W, days, i, go) }, "Someone's having something else…"));
+}
+
+async function swapSheet(d, W, days, i, go) {
+  const sheet = $("#sheet");
+  let people = [];
+  try { people = (await api("/family")).people.map(p => p.name); } catch { /* the sheet still opens */ }
+  let who = "";                                          // nobody picked yet: a swap is almost never the phone owner's
+  const what = h("input", { type: "text", placeholder: "e.g. Chicken nuggets", "aria-label": "What they're having", enterkeyhint: "done", autocomplete: "off" });
+  const chips = h("div", { class: "chips" });
+  const drawChips = () => fill(chips, people.map(n => h("button", { class: "chip", "aria-pressed": String(n === who), onclick: () => { who = n; drawChips(); what.focus(); } }, n)));
+  const back = r => daySheet(r || d, W, days, i, go);
+  const save = async () => {
+    if (!who || !what.value.trim()) { toast("Pick who and say what they're having"); return; }
+    try { back(await api(`/plan/${d.day}/swaps`, { method: "POST", body: { person: who, instead: what.value.trim() } })); } catch (e) { toast(e.message); }
+  };
+  what.onkeydown = ev => { if (ev.key === "Enter") save(); };
+  drawChips();
+  fill(sheet, h("div", { class: "row" }, h("button", { class: "back-link", onclick: () => back() }, "‹ Back"), h("h2", { class: "grow", style: "margin:0;text-align:center" }, "Having something else")),
+    h("p", { class: "sub wrap", style: "margin:2px 0 8px" }, `With ${d.plan.title} · ${dayName(d.day, i)}. If it keeps happening, ${assistant.name} offers to make it a rule.`),
+    h("label", {}, "Who"), chips, h("label", {}, "What they're having"), what,
+    h("button", { class: "primary", style: "width:100%;margin-top:14px", onclick: save }, "Save"));
+  if (!sheet.open) sheet.showModal();
+}
+
 /* Sides on a day: what's planned (the usual ones Ollie added by itself say so), one-tap ideas, or pick from the list.
    Every side picked by hand teaches Ollie what goes with this meal. */
 function sidesBlock(d, W, days, i, go) {
@@ -812,7 +861,7 @@ async function daySheet(d, W, days, i, go) {
       r.note ? h("p", { class: "sub wrap", style: "margin:6px 0 0" }, r.note) : null,
       h("div", { class: "row", style: "margin-top:12px" },
         h("button", { class: "primary grow", onclick: use }, "Use it"),
-        h("button", { class: "grow", onclick: () => { tried.push(sg.title); askOllie(); } }, "Pick another")),
+        h("button", { class: "grow", onclick: () => { tried.push(sg.title); if (sg.meal_id) api(`/meals/${sg.meal_id}/pass`, { method: "POST" }).catch(() => {}); askOllie(); } }, "Pick another")),
       p ? h("button", { class: "linkish", style: "display:block;margin:12px auto 0", onclick: showButton }, `Keep ${p.title}`) : null));
     try { ollieArea.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch { /* old browsers: it's still on screen */ }
   };
@@ -847,6 +896,7 @@ async function daySheet(d, W, days, i, go) {
           ? h("span", { class: "sub" }, [m && m.effort ? m.effort[0].toUpperCase() + m.effort.slice(1) + " to make" : null, m && m.likes != null ? "★ " + m.likes : null].filter(Boolean).join(" · ")) : null,
         !takeout && p.why ? h("span", { class: "sub wrap" }, `Why ${assistant.name} picked it: ${p.why}`) : null,
         swapLines(d),
+        swapsBlock(d, W, days, i, go),
         takeout ? null : sidesBlock(d, W, days, i, go),
         note),
       h("div", { class: "sec-title", style: "margin-top:16px" }, "Change it"),
@@ -964,6 +1014,9 @@ function mealSheet(m) {
     h("label", {}, m.likes != null ? `Family rating: ${m.likes} stars from ${m.rated} rating${m.rated === 1 ? "" : "s"}. Add your own:` : "Family rating (not rated yet)"), likes,
     m.kind === "takeout" ? null : [h("label", {}, "Main ingredients (no spices)"), ing],
     m.kind === "home" || m.kind === "breakfast_dinner" ? usualSides(m) : null,
+    m.passed ? h("div", { class: "note", style: "margin-top:12px" }, `${assistant.name} showed this ${m.passed} time${m.passed > 1 ? "s" : ""} lately and you picked another, so it comes up less. `,
+      h("button", { class: "linkish", onclick: async () => {
+        try { await api(`/meals/${m.id}/pass`, { method: "DELETE" }); m.passed = 0; mealSheet(m); } catch (e) { toast(e.message); } } }, "Forget that")) : null,
     h("div", { class: "row", style: "margin-top:16px" },
       h("button", { class: "primary grow", onclick: async () => {
         const body = { name: name.value, kind: kind.value };
@@ -1187,6 +1240,7 @@ async function runAction(m, n) {
     rule_add: () => post("/rules", { person: a.person, keyword: a.keyword, home_only: a.home_only, swap_text: a.swap_text, swap_items: a.swap_items }),
     rule_remove: () => api(`/rules/${a.id}`, { method: "DELETE" }),
     plan_rule_add: () => post("/plan-rules", a.rule),
+    day_swap: () => post(`/plan/${a.day}/swaps`, { person: a.person, instead: a.instead }),
     side_usual: () => post(`/meals/${a.meal_id}/usual-sides`, { name: a.name }),
     side_not_usual: () => api(`/meals/${a.meal_id}/usual-sides?name=${encodeURIComponent(a.name)}`, { method: "DELETE" }),
     plan_rule_remove: () => api(`/plan-rules/${a.id}`, { method: "DELETE" }),

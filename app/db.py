@@ -66,6 +66,24 @@ CREATE TABLE IF NOT EXISTS meals_cooked (
     rating    INTEGER
 );
 
+-- Ideas Ollie showed that someone turned down ("Pick another"): a meal passed on a lot comes up less for a month.
+CREATE TABLE IF NOT EXISTS meal_passes (
+    id      INTEGER PRIMARY KEY,
+    meal_id INTEGER NOT NULL REFERENCES family_meals(id) ON DELETE CASCADE,
+    at      TEXT NOT NULL
+);
+
+-- "Brody is having nuggets tonight": one person eating something else with a planned dinner. The same swap on two
+-- days of the same dinner is offered as a family rule.
+CREATE TABLE IF NOT EXISTS day_swaps (
+    id         INTEGER PRIMARY KEY,
+    day        TEXT NOT NULL,
+    title      TEXT NOT NULL,
+    person     TEXT NOT NULL,
+    instead    TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS family_meals (
     id    INTEGER PRIMARY KEY,
     name  TEXT NOT NULL UNIQUE COLLATE NOCASE,

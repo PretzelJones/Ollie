@@ -328,6 +328,90 @@ def needs(conn, row: dict | None) -> tuple[list[str], list[str], list[dict]]:
     return have, missing, swaps
 
 
+# ------------------------------------------- learning from what the family turns down and swaps
+
+PASS_DAYS = 30        # an idea turned down counts for a month
+PASS_COST = 0.25      # how much each "Pick another" (up to three) pushes a meal down the list
+PASSED_OFTEN = 2      # told to the AI as "turned down lately" from here
+
+
+def pass_on(conn, meal_id: int) -> int:
+    """Someone tapped "Pick another" on this idea. Returns how many times it has been turned down this month."""
+    if core.get_family_meal(conn, meal_id) is None:
+        raise core.PantryError("no such meal")
+    conn.execute("INSERT INTO meal_passes(meal_id, at) VALUES(?,?)", (meal_id, core.now()))
+    return passed_counts(conn).get(meal_id, 0)
+
+
+def passed_counts(conn) -> dict[int, int]:
+    cutoff = core.ago(PASS_DAYS * 86400)
+    return {r[0]: r[1] for r in conn.execute("SELECT meal_id, COUNT(*) FROM meal_passes WHERE at>=? GROUP BY meal_id", (cutoff,))}
+
+
+def forget_passes(conn, meal_id: int) -> None:
+    conn.execute("DELETE FROM meal_passes WHERE meal_id=?", (meal_id,))
+
+
+def list_day_swaps(conn, day: str, title: str | None = None) -> list[dict]:
+    rows = [dict(r) for r in conn.execute("SELECT * FROM day_swaps WHERE day=? ORDER BY id", (day,))]
+    return [r for r in rows if title is None or r["title"].lower() == title.lower()]
+
+
+def add_day_swap(conn, day: str, person: str, instead: str) -> dict:
+    """One person eats something else with this night's dinner (only that night). Saying it again replaces it."""
+    day = _day(day)
+    row = _row(conn, day)
+    if row is None:
+        raise core.PantryError("pick the meal first")
+    who = next((p["name"] for p in list_people(conn) if p["name"].lower() == " ".join((person or "").split()).lower()), None)
+    if who is None:
+        raise core.PantryError("pick someone from the family")
+    instead = " ".join((instead or "").split())[:120]
+    if not instead:
+        raise core.PantryError("say what they're having")
+    conn.execute("DELETE FROM day_swaps WHERE day=? AND person=? COLLATE NOCASE", (day, who))
+    conn.execute("INSERT INTO day_swaps(day,title,person,instead,created_at) VALUES(?,?,?,?,?)", (day, row["title"], who, instead, core.now()))
+    return day_view(conn, day)
+
+
+def remove_day_swap(conn, day: str, person: str) -> dict:
+    day = _day(day)
+    conn.execute("DELETE FROM day_swaps WHERE day=? AND person=? COLLATE NOCASE", (day, person))
+    return day_view(conn, day)
+
+
+def swap_key(person: str, title: str, instead: str) -> str:
+    return "|".join(core.normalize_key(x) for x in (person, title, instead))
+
+
+def swap_suggestions(conn) -> list[dict]:
+    """Swaps the family keeps making: the same person has the same thing instead of the same dinner on two different
+    days, and no rule covers it yet. [{key, person, meal, instead, times, keyword}], most often first."""
+    seen: dict[str, dict] = {}
+    for r in conn.execute("SELECT * FROM day_swaps ORDER BY id"):
+        e = seen.setdefault(swap_key(r["person"], r["title"], r["instead"]),
+                            {"person": r["person"], "meal": r["title"], "instead": r["instead"], "days": set()})
+        e["days"].add(r["day"])
+        e["instead"] = r["instead"]
+    dismissed = set(get_setting(conn, "swap_dismissed", []))
+    rules = list_rules(conn)
+    out = []
+    for key, e in seen.items():
+        if len(e["days"]) < 2 or key in dismissed:
+            continue
+        if any(r["person"].lower() == e["person"].lower() and r["keyword"] in e["meal"].lower() for r in rules):
+            continue                                     # a rule already covers it
+        out.append({"key": key, "person": e["person"], "meal": e["meal"], "instead": e["instead"], "times": len(e["days"]),
+                    "keyword": e["meal"].lower()[:40]})
+    return sorted(out, key=lambda x: (-x["times"], x["meal"].lower()))
+
+
+def dismiss_swap_suggestion(conn, key: str) -> None:
+    dismissed = get_setting(conn, "swap_dismissed", [])
+    if key not in dismissed:
+        set_setting(conn, "swap_dismissed", dismissed + [key])
+
+
 # ------------------------------------------------------------ sides
 
 # What counts as a side, best first (vegetables, then starches and breads). Matched like recipe ingredients, so
@@ -704,6 +788,7 @@ def clear_day(conn, day: str) -> bool:
     undo_usage(conn, day)
     linked = [r[0] for r in conn.execute("SELECT shop_id FROM plan_links WHERE day=?", (day,))]
     ok = conn.execute("DELETE FROM plan_days WHERE day=?", (day,)).rowcount > 0     # links go with it (cascade)
+    conn.execute("DELETE FROM day_swaps WHERE day=?", (day,))
     for sid in linked:
         _relabel_or_drop(conn, sid)
     return ok
@@ -772,6 +857,8 @@ def mark_made(conn, day: str, *, by: str | None = None, auto: bool = False) -> d
     ev = core.log_cooked(conn, row["title"], day=day, meal_id=row["meal_id"], plan_day=True, by=by, auto=auto)
     used = [] if row["kind"] == "takeout" or not tracking(conn) else take_ingredients(conn, ev["id"], day, meal)
     conn.execute("UPDATE plan_days SET used_at=?, skipped_at=NULL WHERE day=?", (core.now(), day))
+    if row["meal_id"]:
+        forget_passes(conn, row["meal_id"])        # they made it after all: it's not one they keep turning down
     sync_list(conn, day)                           # made: whatever the list still had for it isn't needed any more
     return {"used": used, "cook_id": ev["id"]}
 
@@ -1113,8 +1200,9 @@ def day_view(conn, day: str) -> dict:
         likely = "pantry" if pantry else "likely"             # likely: always on hand, to use up or bought lately
         sides.append({**sd, "status": "have" if sd.get("have") else (likely if _have(conn, sd["name"]) else "buy")})
     ideas = side_ideas(conn, day) if row and row["kind"] == "meal" and not made else []
+    day_swaps = list_day_swaps(conn, day, row["title"]) if row else []
     return {"day": day, "weekday": label(day), "plan": row, "have": have, "missing": missing, "swaps": swaps, "sides": sides,
-            "side_ideas": ideas,
+            "side_ideas": ideas, "day_swaps": day_swaps,
             "ingredients": main_ingredients(meal), "made": made, "used": used,
             "cook_id": ev["id"] if ev else None, "auto": bool(ev and ev["auto"]), "reviewed": bool(ev and ev["reviewed_at"]),
             "made_by": ev["made_by"] if ev else None, "skipped": bool(row and row.get("skipped_at")),
@@ -1140,14 +1228,14 @@ def week(conn, days: list[str]) -> dict:
     warnings += [f"{next(d['plan']['title'] for d in out if d['plan'] and d['plan']['title'].lower() == k)} is planned twice "
                  f"({', '.join(v)}). Change one so it isn't repeated." for k, v in titles.items() if len(v) > 1]
     return {"days": out, "warnings": warnings, "fixed": fixed_days(conn), "to_rate": to_rate(conn), "to_review": to_review(conn),
-            "use_up": use_up(conn), "pantry": tracking(conn)}
+            "use_up": use_up(conn), "pantry": tracking(conn), "learned_swaps": swap_suggestions(conn)[:1]}
 
 
 # ------------------------------------------------------------ planning
 
 def candidates(conn) -> list[dict]:
     """Meals the planner may pick, with how much of each we already have (or probably have)."""
-    out, cache = [], {}
+    out, cache, passes = [], {}, passed_counts(conn)
     for m in core.list_family_meals(conn):
         if m["kind"] not in COOKED_KINDS:
             continue
@@ -1155,6 +1243,7 @@ def candidates(conn) -> list[dict]:
         have = [i for i in ing if _have(conn, i, cache)]
         out.append({"id": m["id"], "name": m["name"], "kind": m["kind"], "ingredients": ing, "have": have,
                     "likes": m["likes"], "effort": m["effort"], "style": meal_style(m["name"], m["kind"], m["ingredients"]),
+                    "passed": passes.get(m["id"], 0),
                     "missing": [i for i in ing if i not in have], "coverage": len(have) / len(ing) if ing else 0.0})
     return out
 
@@ -1267,7 +1356,8 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict],
             if c["ingredients"] else "ingredients unknown"
         tags = [t for t in ((c["effort"] + " to make") if c.get("effort") else None,
                             f"family rating {c['likes']:g}/5" if c.get("likes") is not None else None,
-                            "FAMILY FAVORITE" if c.get("likes") is not None and c["likes"] >= LIKED else None) if t]
+                            "FAMILY FAVORITE" if c.get("likes") is not None and c["likes"] >= LIKED else None,
+                            "TURNED DOWN LATELY" if c.get("passed", 0) >= PASSED_OFTEN else None) if t]
         tags = ([c["style"]] if c.get("style") else []) + tags
         lines.append(f"- {c['name']}{' (breakfast for dinner)' if c['kind'] == 'breakfast_dinner' else ''}: {ing}"
                      + (f" [{', '.join(tags)}]" if tags else ""))
@@ -1284,7 +1374,7 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict],
         ("Rules: strongly prefer meals the pantry mostly covers. " if pantry else "Rules: ")
         + "Plan the USE UP items first. No meal twice in the week, ever. FAMILY FAVORITES (rated 4 or "
         "5) should come up more often than other meals: pick them whenever they fit, and they may return after a week even if "
-        "cooked recently. Avoid meals rated 2 or below. VARIETY: the [kind] tags (Italian includes pasta and pizza, and pizza night is "
+        "cooked recently. Avoid meals rated 2 or below, and pick TURNED DOWN LATELY meals only when nothing else fits. VARIETY: the [kind] tags (Italian includes pasta and pizza, and pizza night is "
         "Italian): never the same kind on back-to-back nights or with only one night between, and at most two of a kind in a week. "
         "Mix chicken, beef, pasta, soup. "
         "Breakfast for dinner at most once a week. Keep weeknights simple (easy or medium effort); save hard meals for the weekend.",
@@ -1304,7 +1394,7 @@ def fallback_picks(todo: list[str], keep: dict[str, str], cands: list[dict], rec
     taken = dict(taken or {})
     rules = [r for r in rules or () if checked(r)]
     recent_week = recent if recent_week is None else recent_week
-    pool = sorted(cands, key=lambda c: (-(c["coverage"] + _taste(c)), rng.random()))
+    pool = sorted(cands, key=lambda c: (-(c["coverage"] + _taste(c) - PASS_COST * min(c.get("passed", 0), 3)), rng.random()))
     picks = {}
     ruled = lambda d: any(not r["days"] or date.fromisoformat(d).weekday() in r["days"] for r in rules)
     for d in sorted(todo, key=lambda d: not ruled(d)):         # nights with a rule first, so others don't use up their meals

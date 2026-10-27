@@ -171,6 +171,8 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   click(sbtn("Pick another")); await waitFor(() => idea() && idea() !== s1, 20000);
   const s2 = idea();
   check(s2 && s2 !== s1 && s2 !== t0, `'Pick another' brings a different idea (${s1} → ${s2})`);
+  const passedMeal = (await api("/meals")).meals.find(m => m.name === s1);
+  check(passedMeal && passedMeal.passed === 1, `and remembers that ${s1} was turned down`);
   click(sbtn("Use it")); await waitFor(() => !$("#sheet .ollie-card"), 10000);
   check((await titleOn(day1)) === s2 && $("#sheet .plan-card .sugg-name").textContent === s2, "'Use it' plans it and the card at the top shows it");
   click(sbtn("Choose from our meals")); await waitFor(() => /Choose dinner/.test(sheetText()));

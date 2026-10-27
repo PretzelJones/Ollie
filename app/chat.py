@@ -81,6 +81,9 @@ REST_FORMAT = (
     "makes (kind side = a side dish they make or buy, like garlic bread or mac and cheese) (main ingredients only, no spices; amounts like '3 pounds spaghetti sauce' help the shopping list)\n"
     '  {"type":"edit_meal","meal_id":N,"name":str?,"kind":str?,"ingredients":[str]?}  change one of our meals (ingredients = the full new list)\n'
     '  {"type":"remove_meal","meal_id":N}  take a meal off our meals\n'
+    '  {"type":"day_swap","date":"YYYY-MM-DD","person":str,"instead":str}  one person is having something else with that '
+    "night's dinner, just that night (\"Brody is having nuggets tonight\"). If the same swap keeps happening, the app offers to "
+    "make it a family rule\n"
     '  {"type":"usual_side","meal_id":N,"side":str}  a side the family always has with that meal ("we always have garlic '
     "bread with spaghetti\"): Ollie adds it by itself whenever that meal is planned\n"
     '  {"type":"not_usual_side","meal_id":N,"side":str}  stop adding that side with that meal\n'
@@ -151,7 +154,8 @@ def build_prompt(conn, history: list[dict], text: str, author: str | None, name:
             return f"{date.fromisoformat(d).strftime('%a %Y-%m-%d')}: not planned"
         state = " (made)" if dd["made"] and p["kind"] != "takeout" else (" (ordered)" if dd["made"] else "")
         sides = f" with {' and '.join(x['name'] for x in dd['sides'])}" if dd.get("sides") else ""
-        return f"{date.fromisoformat(d).strftime('%a %Y-%m-%d')}: {p['title']}{sides}{state}{' - note: ' + p['note'] if p['note'] else ''}"
+        swaps = "".join(f" ({x['person']} has {x['instead']} instead)" for x in dd.get("day_swaps", []))
+        return f"{date.fromisoformat(d).strftime('%a %Y-%m-%d')}: {p['title']}{sides}{swaps}{state}{' - note: ' + p['note'] if p['note'] else ''}"
 
     lines = [
         "Today is " + today.strftime("%A %Y-%m-%d") + ".",
@@ -401,6 +405,13 @@ def resolve_actions(conn, raw) -> list[dict]:
             if r:
                 out.append({"type": "rule_remove", "id": r["id"], "label": f"Drop the rule: {r['person']} skips {r['keyword']}",
                             "confirm": f"Drop the rule that {r['person']} skips {r['keyword']} meals?"})
+        elif kind == "day_swap" and d and _text(a.get("instead"), 120) and isinstance(a.get("person"), str):
+            who = next((p["name"] for p in plan.list_people(conn) if p["name"].lower() == " ".join(a["person"].split()).lower()), None)
+            cur = plan._row(conn, d.isoformat())
+            if who and cur and cur["kind"] != "takeout":
+                inst = _text(a["instead"], 120)
+                out.append({"type": "day_swap", "day": d.isoformat(), "person": who, "instead": inst,
+                            "label": f"{who} has {inst} instead of {cur['title']} ({_dlabel(d)})"})
         elif kind in ("usual_side", "not_usual_side") and meal and _text(a.get("side"), 60):
             side, yes = _text(a["side"], 60), kind == "usual_side"
             have = {core.normalize_key(u["name"]) for u in plan.usual_sides(conn, meal["id"])}
