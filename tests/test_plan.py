@@ -476,3 +476,16 @@ def test_picking_typing_and_removing_sides(conn):
     plan.remove_side(conn, "2026-10-27", "Grandma's rolls"); plan.remove_side(conn, "2026-10-27", "Green beans")
     plan.set_day(conn, "2026-10-27", meal_id=core.find_family_meal(conn, "Tacos")["id"], note="later")
     assert plan.day_view(conn, "2026-10-27")["sides"] == []                           # decided: none, so not suggested again
+
+
+def test_clear_the_week_empties_nights_ahead_and_keeps_what_is_done(conn, monkeypatch):
+    monkeypatch.setattr(core, "local_today", lambda: "2026-10-27")
+    for d in WEEK:
+        plan.set_day(conn, d, title="Leftovers")
+    conn.execute("UPDATE plan_days SET used_at=? WHERE day=?", (core.now(), "2026-10-27"))     # tonight already made
+    cleared = plan.clear_days(conn, WEEK)
+    assert cleared == ["2026-10-28", "2026-10-29", "2026-10-30"]                              # only nights still ahead
+    left = {d["day"]: bool(d["plan"]) for d in plan.week(conn, WEEK)["days"]}
+    assert left == {"2026-10-24": True, "2026-10-25": True, "2026-10-26": True, "2026-10-27": True,
+                    "2026-10-28": False, "2026-10-29": False, "2026-10-30": False}
+    assert plan.clear_days(conn, WEEK) == []                                                  # nothing left to clear

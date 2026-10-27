@@ -794,6 +794,18 @@ def clear_day(conn, day: str) -> bool:
     return ok
 
 
+def clear_days(conn, days: list[str]) -> list[str]:
+    """"Clear the week": take the plan off every night still ahead. Nights already made, and days gone by, stay as they
+    were (they are the meal history)."""
+    today, out = core.local_today(), []
+    for d in days:
+        d = _day(d)
+        r = _row(conn, d)
+        if r and not r.get("used_at") and d >= today and clear_day(conn, d):
+            out.append(d)
+    return out
+
+
 # ------------------------------------------------- cooking takes things out of the pantry
 
 USE_AFTER_HOUR = 20                                # dinner is done by 8 PM: from then on a planned meal counts as made

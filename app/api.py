@@ -727,6 +727,11 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
         p = get_planner()
         return plan.generate(c, body.days[:14], (body.todo or body.days)[:14], planner=Unlocked(p) if p else None, avoid=body.avoid[:30])
 
+    @app.post("/v1/plan/clear", dependencies=api)
+    @synced
+    def clear_plan_days(body: PlanAsk, c=Depends(conn_dep)):
+        return {"cleared": plan.clear_days(c, body.days[:14])}
+
     @app.post("/v1/plan/{day}/suggest", dependencies=api)
     @synced
     def suggest_day(day: str, body: PlanAsk, c=Depends(conn_dep)):

@@ -647,6 +647,12 @@ function weekCard(W, days) {
   const redo = open.filter(d => byDay[d].plan && !byDay[d].made);
   const replan = () => { if (confirm(`Replan ${redo.length === 1 ? "this night" : `these ${redo.length} nights`}? Every night, including the ones you picked, gets a new idea.${open.length > redo.length ? " Nights already made are left alone." : ""}`))
     go(redo, "New plan ready"); };
+  const clearWeek = async () => {
+    const kept = W.days.some(d => d.plan && !redo.includes(d.day)) ? " Nights already made, and days gone by, stay." : "";
+    if (!confirm(`Clear the plan for ${weekRange(days)}? ${redo.length === 1 ? "That night goes" : `The ${redo.length} nights go`} back to empty.${kept}`)) return;
+    try { await api("/plan/clear", { method: "POST", body: { days: redo } }); toast("Week cleared"); } catch (e) { toast(e.message); }
+    renderDinner();
+  };
   let main = null;
   if (open.length && !state.planBusy) {
     if (!planned) main = h("button", { class: "primary big", style: "min-height:72px;padding:16px;margin:10px 0", onclick: () => go(open, "Here's the week. Tap a day to change it.") },
@@ -673,7 +679,8 @@ function weekCard(W, days) {
     W.warnings.map(w => h("p", { class: "sub warn", style: "margin:8px 0 0" }, w)),
     planned ? h("button", { class: "needs-btn", onclick: () => whatWeNeedSheet(open, `What we need ${weekWord(offset).toLowerCase()}`) },
       cartIcon(), h("span", { class: "grow" }, "What we need " + weekWord(offset).toLowerCase()), h("span", { class: "chev", "aria-hidden": "true" }, "›")) : null,
-    planned && gaps.length && redo.length && !state.planBusy ? h("button", { class: "linkish replan", onclick: replan }, "Replan the whole week") : null);
+    planned && gaps.length && redo.length && !state.planBusy ? h("button", { class: "linkish replan", onclick: replan }, "Replan the whole week") : null,
+    redo.length && !state.planBusy ? h("button", { class: "linkish danger-link clear-week", onclick: clearWeek }, "Clear the week") : null);
   state.slide = 0;
   let t0 = null;
   card.addEventListener("touchstart", e => { t0 = e.touches.length === 1 ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null; }, { passive: true });

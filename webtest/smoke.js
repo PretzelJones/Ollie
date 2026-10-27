@@ -409,6 +409,13 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   $("#sheet").removeAttribute("open");
   await waitFor(() => wkBtn() && /Replan the week/.test(wkBtn().textContent));
   check(/Replan the week/.test(wkBtn().textContent), "once planned, next week's button becomes 'Replan the week'");
+  let clearAsked = ""; w.confirm = m => { clearAsked = m; return true; };
+  click($("#view .weekcard .clear-week")); await waitFor(() => wkBtn() && /^Plan the week$/.test(wkBtn().textContent));
+  w.confirm = () => true;
+  check(/^Clear the plan for /.test(clearAsked) && (await api("/plan?days=" + nextWk.join(","))).days.every(d => !d.plan), "'Clear the week' empties next week after asking");
+  check((await api("/plan?days=" + wkDays.join(","))).days.map(d => d.plan && d.plan.title).join("|") === thisTitles && !$("#view .weekcard .clear-week"), "and leaves this week alone, with nothing left to clear");
+  click(wkBtn()); await waitFor(() => $("#sheet").hasAttribute("open"), 20000); $("#sheet").removeAttribute("open");
+  await waitFor(() => wkBtn() && /Replan the week/.test(wkBtn().textContent));
   click($("#view .week-back")); await waitFor(() => word() === "This week");
   check(word() === "This week" && !$("#view .week-back"), "'Back to this week' returns");
   const swipe = (dx, dy = 0) => {
