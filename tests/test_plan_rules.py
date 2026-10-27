@@ -114,3 +114,38 @@ def test_rules_api(client):
     assert client.get("/v1/family", headers=H).json()["plan_rules"][0]["text"] == "Sundays: hard and loved"
     assert client.delete(f"/v1/plan-rules/{rid}", headers=H).status_code == 200
     assert client.delete(f"/v1/plan-rules/{rid}", headers=H).status_code == 404
+
+
+GRILL = dict(text="No grilled food October through March", not_words=["grill"], months=[10, 11, 12, 1, 2, 3])
+APRIL = ["2027-04-05", "2027-04-06", "2027-04-07"]
+
+
+def test_a_rule_can_hold_only_in_some_months(conn):
+    r = plan.add_plan_rule(conn, **GRILL)
+    assert r["months"] == [1, 2, 3, 10, 11, 12]
+    assert plan.add_plan_rule(conn, text="x", words=["a"], months=[0, 13, True, "5", 6])["months"] == [6]       # junk months dropped
+    chicken = {"name": "Grilled Chicken", "likes": 4, "effort": "medium", "style": None}
+    assert not plan.follows_rules([r], chicken, WEEK[0]) and not plan.follows_rules([r], chicken, "2027-01-15")
+    assert plan.follows_rules([r], chicken, APRIL[0]) and plan.follows_rules([r], chicken, "2026-09-30")          # grilling season
+    assert plan.follows_rules([r], {"name": "Tacos", "likes": 5, "effort": "easy", "style": "Mexican"}, WEEK[0])
+
+
+def test_no_grilled_meal_is_planned_in_the_cold_months(conn):
+    plan.add_plan_rule(conn, **GRILL)
+    for _ in range(5):
+        plan.generate(conn, WEEK, WEEK)
+        assert all("grill" not in plan._row(conn, d)["title"].lower() for d in WEEK)
+
+
+def test_the_ai_only_hears_a_season_rule_when_it_is_in_season(conn):
+    plan.add_plan_rule(conn, **GRILL)
+    cands = plan.candidates(conn)
+    assert GRILL["text"] in plan.build_prompt(conn, WEEK, {}, cands)
+    assert GRILL["text"] not in plan.build_prompt(conn, APRIL, {}, cands)
+
+
+def test_chat_can_set_a_rule_for_some_months(conn):
+    raw = [{"type": "add_plan_rule", "text": GRILL["text"], "not_words": ["grill"], "months": [10, 11, 12, 1, 2, 3, 99, "x"]}]
+    out = chat.resolve_actions(conn, raw)
+    assert out[0]["rule"]["months"] == [1, 2, 3, 10, 11, 12] and out[0]["rule"]["not_words"] == ["grill"]
+    assert '"months"' in chat.build_prompt(conn, [], "no grilling in winter", "Sean")

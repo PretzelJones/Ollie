@@ -130,6 +130,7 @@ class NewPlanRule(BaseModel):
     not_kinds: list[str] = []
     words: list[str] = []
     not_words: list[str] = []
+    months: list[int] = []
 
 
 class DaySwap(BaseModel):

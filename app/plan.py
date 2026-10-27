@@ -251,7 +251,7 @@ def list_plan_rules(conn) -> list[dict]:
 
 
 def add_plan_rule(conn, *, text: str, days=(), min_stars: int | None = None, effort=(), kinds=(), not_kinds=(),
-                  words=(), not_words=()) -> dict:
+                  words=(), not_words=(), months=()) -> dict:
     text = " ".join((text or "").split())[:160]
     if not text:
         raise core.PantryError("say what the rule is")
@@ -261,7 +261,9 @@ def add_plan_rule(conn, *, text: str, days=(), min_stars: int | None = None, eff
          "min_stars": min_stars if isinstance(min_stars, int) and 1 <= min_stars <= 5 else None,
          "effort": [e for e in core.EFFORTS if e in (effort or ())],
          "kinds": [k for k in STYLE_NAMES if k in (kinds or ())], "not_kinds": [k for k in STYLE_NAMES if k in (not_kinds or ())],
-         "words": _words(words), "not_words": _words(not_words), "created_at": core.now()}
+         "words": _words(words), "not_words": _words(not_words),
+         "months": sorted({m for m in months or () if isinstance(m, int) and not isinstance(m, bool) and 1 <= m <= 12}),
+         "created_at": core.now()}
     set_setting(conn, "plan_rules", rules + [r])
     return r
 
@@ -278,9 +280,15 @@ def checked(r: dict) -> bool:
     return any(r.get(k) for k in ("min_stars", "effort", "kinds", "not_kinds", "words", "not_words"))
 
 
+def applies(r: dict, day: str) -> bool:
+    """Is rule `r` in force on `day`? (Its weekdays and months, when it names any; empty = always.)"""
+    d = date.fromisoformat(day)
+    return (not r.get("days") or d.weekday() in r["days"]) and (not r.get("months") or d.month in r["months"])
+
+
 def rule_allows(r: dict, c: dict, day: str) -> bool:
     """Can meal `c` (a candidate: name, likes, effort, style) go on `day` under rule `r`?"""
-    if r["days"] and date.fromisoformat(day).weekday() not in r["days"]:
+    if not applies(r, day):
         return True
     name = c["name"].lower()
     return ((not r["min_stars"] or (c.get("likes") is not None and c["likes"] >= r["min_stars"]))
@@ -1377,7 +1385,7 @@ def build_prompt(conn, todo: list[str], keep: dict[str, str], cands: list[dict],
         lines += ["", "FAMILY NOTES (already handled; just don't stack these meals back to back):"]
         lines += [f"- {r['person']} doesn't eat {r['keyword']}{' (homemade)' if r['home_only'] else ''}"
                   + (f"; has {r['swap_text']} instead" if r["swap_text"] else "") for r in rules]
-    house = list_plan_rules(conn)
+    house = [r for r in list_plan_rules(conn) if any(applies(r, d) for d in todo)]
     if house:
         lines += ["", "HOUSE RULES (the family set these; follow them before everything below):"]
         lines += [f"- {r['text']}" for r in house]
@@ -1408,7 +1416,7 @@ def fallback_picks(todo: list[str], keep: dict[str, str], cands: list[dict], rec
     recent_week = recent if recent_week is None else recent_week
     pool = sorted(cands, key=lambda c: (-(c["coverage"] + _taste(c) - PASS_COST * min(c.get("passed", 0), 3)), rng.random()))
     picks = {}
-    ruled = lambda d: any(not r["days"] or date.fromisoformat(d).weekday() in r["days"] for r in rules)
+    ruled = lambda d: any(applies(r, d) for r in rules)
     for d in sorted(todo, key=lambda d: not ruled(d)):         # nights with a rule first, so others don't use up their meals
         def lately(c):
             return c["name"].lower() in (recent_week if _taste(c) > 0 else recent)
@@ -1423,11 +1431,12 @@ def fallback_picks(todo: list[str], keep: dict[str, str], cands: list[dict], rec
             break
         used.add(choice["name"].lower())
         taken[d] = choice.get("style")
-        mine = [r for r in rules if not r["days"] or date.fromisoformat(d).weekday() in r["days"]]
+        mine = [r for r in rules if applies(r, d)]
         picks[d] = {"meal": choice["name"], "why": "A family favorite." if _taste(choice) > 0
                     else "Uses what we have." if choice["coverage"] >= .5 else "A change of pace."}
-        if mine and choice in ok_rules:
-            picks[d]["why"] = f"Our rule: {mine[0]['text']}"[:200]
+        asks = next((r for r in mine if r["min_stars"] or r["effort"] or r["kinds"] or r["words"]), None)    # "no grilling" isn't why a meal was picked
+        if asks and choice in ok_rules:
+            picks[d]["why"] = f"Our rule: {asks['text']}"[:200]
         elif mine:
             picks[d]["broke"] = mine[0]["text"]
     return picks

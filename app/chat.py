@@ -116,11 +116,12 @@ REST_FORMAT = (
     "main things to buy for the substitute\n"
     '  {"type":"remove_rule","id":N}  drop a family rule\n'
     '  {"type":"add_plan_rule","text":str,"days":["Monday".."Sunday"],"min_stars":1-5|null,"effort":["easy|medium|hard"],'
-    '"kinds":[kind],"not_kinds":[kind],"words":[str],"not_words":[str]}  a lasting rule for planning dinners (Sundays should '
+    '"kinds":[kind],"not_kinds":[kind],"words":[str],"not_words":[str],"months":[1-12]}  a lasting rule for planning dinners (Sundays should '
     "be a 4 or 5 star meal that's hard to make; no fish on school nights; tacos every Tuesday). text = the rule in the "
     "family's words, short. Fill in only the fields that say what the rule asks: days it applies to (empty = every night), "
     "lowest family stars, efforts allowed, kinds of dinner allowed or not (kinds: " + ", ".join(plan.STYLE_NAMES) + "), words the "
-    "meal's name must contain (one of) or must not contain. Leave a field out if the rule doesn't say it. Propose it whenever "
+    "meal's name must contain (one of) or must not contain, and months (1 = January) the rule is only in force in (no grilled "
+    "meals October through March = not_words ['grill'], months [10,11,12,1,2,3]; empty = all year). Leave a field out if the rule doesn't say it. Propose it whenever "
     "they describe how dinners should usually be planned\n"
     '  {"type":"remove_plan_rule","id":N}  drop a planning rule'
 )
@@ -452,7 +453,8 @@ def resolve_actions(conn, raw, ask_only: bool = False) -> list[dict]:
             lst = lambda k: [x for x in a[k] if isinstance(x, str)] if isinstance(a.get(k), list) else []
             r = {"text": _text(a["text"], 160), "days": sorted(set(days)), "min_stars": _int(a.get("min_stars")),
                  "effort": [e for e in lst("effort") if e in core.EFFORTS], "kinds": [k for k in lst("kinds") if k in plan.STYLE_NAMES],
-                 "not_kinds": [k for k in lst("not_kinds") if k in plan.STYLE_NAMES], "words": lst("words")[:6], "not_words": lst("not_words")[:6]}
+                 "not_kinds": [k for k in lst("not_kinds") if k in plan.STYLE_NAMES], "words": lst("words")[:6], "not_words": lst("not_words")[:6],
+                 "months": sorted({m for m in (_int(x) for x in a.get("months") or [] if not isinstance(x, bool)) if m in range(1, 13)}) if isinstance(a.get("months"), list) else []}
             if r["min_stars"] not in (1, 2, 3, 4, 5):
                 r["min_stars"] = None
             out.append({"type": "plan_rule_add", "rule": r, "label": f"Save rule: {r['text']}"})
