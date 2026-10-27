@@ -1082,11 +1082,17 @@ function mealSheet(m) {
   const ing = h("textarea", { rows: 6, placeholder: "One per line, e.g.\nground beef\ntaco shells" });
   ing.value = m.ingredients.join("\n");
   const effort = h("select", { "aria-label": "How hard is it to make" }, [["", "Not set"], ["easy", "Easy"], ["medium", "Medium"], ["hard", "Hard"]].map(([v, t]) => h("option", { value: v, selected: (m.effort || "") === v }, t)));
-  const likes = h("select", { "aria-label": "How much the family likes it" }, [["", "Leave as is"], ["1", "★ 1"], ["2", "★★ 2"], ["3", "★★★ 3"], ["4", "★★★★ 4"], ["5", "★★★★★ 5"], ["0", "Clear my rating"]].map(([v, t]) => h("option", { value: v }, t)));
+  // Five stars, like the check-in: they start at the family's rating; a tap sets yours (tap it again to clear yours).
+  const shown = m.likes != null ? Math.round(m.likes) : 0;
+  let stars = shown;
+  const likes = h("div", { class: "stars", role: "group", "aria-label": "How much the family likes it" });
+  const drawStars = () => fill(likes, [1, 2, 3, 4, 5].map(n => h("button", { class: "star", "aria-label": `${n} star${n > 1 ? "s" : ""}`, "aria-pressed": String(n <= stars),
+    onclick: () => { stars = stars === n ? 0 : n; drawStars(); } }, "★")));
+  drawStars();
   fill(sheet, h("h2", { style: "margin-top:0" }, m.kind === "side" ? "Edit side" : "Edit meal"),
     h("label", {}, "Name"), name, h("label", {}, "Kind"), kind,
     m.kind === "takeout" || m.kind === "side" ? null : [h("label", {}, "How hard is it to make?"), effort],
-    h("label", {}, m.likes != null ? `Family rating: ${m.likes} stars from ${m.rated} rating${m.rated === 1 ? "" : "s"}. Add your own:` : "Family rating (not rated yet)"), likes,
+    h("label", {}, m.likes != null ? `Family rating: ${m.likes} stars from ${m.rated} rating${m.rated === 1 ? "" : "s"}. Tap to add yours:` : "Family rating (not rated yet). Tap a star:"), likes,
     m.kind === "takeout" ? null : [h("label", {}, "Main ingredients (no spices)"), ing],
     m.kind === "home" || m.kind === "breakfast_dinner" ? usualSides(m) : null,
     m.passed ? h("div", { class: "note", style: "margin-top:12px" }, `${assistant.name} showed this ${m.passed} time${m.passed > 1 ? "s" : ""} lately and you picked another, so it comes up less. `,
@@ -1096,7 +1102,7 @@ function mealSheet(m) {
       h("button", { class: "primary grow", onclick: async () => {
         const body = { name: name.value, kind: kind.value };
         if (m.kind !== "takeout" && m.kind !== "side") body.effort = effort.value;
-        if (likes.value !== "") body.likes = Number(likes.value);
+        if (stars !== shown) body.likes = stars;                  // 0 clears your rating
         if (m.kind !== "takeout") body.ingredients = ing.value.split(/\n|,/).map(x => x.trim()).filter(Boolean);
         try { await api(`/meals/${m.id}`, { method: "PATCH", body }); backToMeals(); } catch (e) { toast(e.message); } } }, "Save"),
       h("button", { onclick: backToMeals }, "Cancel")),

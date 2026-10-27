@@ -40,7 +40,7 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
       w.confirm = () => true; w.scrollTo = () => {};
     },
   });
-  const w = dom.window, $ = s => w.document.querySelector(s), view = () => $("#view").textContent, sheet = () => $("#sheet").textContent;
+  const w = dom.window, $ = s => w.document.querySelector(s), $$ = s => [...w.document.querySelectorAll(s)], view = () => $("#view").textContent, sheet = () => $("#sheet").textContent;
   const click = el => el.dispatchEvent(new w.MouseEvent("click", { bubbles: true }));
   const btn = (t, root = w.document) => [...root.querySelectorAll("button")].find(b => b.textContent.includes(t));
   const tab = n => click($(`#tabs button[data-tab="${n}"]`));
@@ -92,6 +92,18 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   click(btn("More sides…")); await waitFor(() => /Other ideas/.test(sheet()));
   check(/Other ideas/.test(sheet()) && /Mashed potatoes/.test(sheet()) && /Search or type a side/.test($("#sheet input").placeholder), "the side picker offers other ideas");
   $("#sheet").removeAttribute("open");
+
+  // the meal view rates with a row of stars (difficulty stays a list)
+  const rm2 = (await api("/meals")).meals.find(m => m.kind === "home" && m.likes == null);
+  w.mealSheet(rm2); await waitFor(() => /Edit meal/.test(sheet()));
+  check($$("#sheet .stars .star").length === 5 && !$$("#sheet select").some(s => /Leave as is/.test(s.textContent)) && /Tap a star/.test(sheet()), "the meal view rates with five stars, not a list");
+  click($$("#sheet .stars .star")[2]); click(btn("Save", $("#sheet"))); await sleep(800);
+  check((await api("/meals")).meals.find(m => m.id === rm2.id).likes === 3, "tapping the third star and Save gives it 3 stars");
+  const rm3 = (await api("/meals")).meals.find(m => m.id === rm2.id);
+  w.mealSheet(rm3); await waitFor(() => /Edit meal/.test(sheet()));
+  check($$('#sheet .stars .star[aria-pressed="true"]').length === 3, "opening it again shows the 3 stars");
+  click(btn("Save", $("#sheet"))); await sleep(800);
+  check((await api("/meals")).meals.find(m => m.id === rm2.id).likes === 3, "saving without touching the stars leaves the rating alone");
 
   // a meal's usual sides: pick one we already have, or type a new one and it is kept as one of our sides
   const ms = (await api("/meals")).meals, mm = ms.find(m => m.kind === "home" && !(m.usual_sides || []).length);
