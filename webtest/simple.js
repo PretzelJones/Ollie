@@ -89,7 +89,7 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   check(!$("#sheet").hasAttribute("open") && JSON.stringify((await api("/plan?days=" + days.join(","))).days.map(d => [d.plan && d.plan.title, d.made])) === planBefore, "Done closes the night and changes nothing");
   $("#sheet").replaceChildren(); await sleep(300);
   click([...w.document.querySelectorAll("#view .dayrow")][1]); await waitFor(() => /Sides/.test(sheet()));
-  click(btn("More sides…"); await waitFor(() => /Other ideas/.test(sheet()));
+  click(btn("More sides…")); await waitFor(() => /Other ideas/.test(sheet()));
   check(/Other ideas/.test(sheet()) && /Mashed potatoes/.test(sheet()) && /Search or type a side/.test($("#sheet input").placeholder), "the side picker offers other ideas");
   $("#sheet").removeAttribute("open");
 
@@ -109,6 +109,17 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   click(btn("Meals & family")); await waitFor(() => !!btn("What we keep", $("#sheet")));
   check(!!btn("What we keep", $("#sheet")), "Meals & family has What we keep");
   check(/Our sides \(\d+\)/.test(sheet()), "Meals & family has Our sides, apart from Our meals");
+  // rate and set difficulty right from the list, without opening the meal
+  const ourMeals = [...w.document.querySelectorAll("#sheet details")].find(d => /^Our meals/.test(d.querySelector("summary").textContent));
+  ourMeals.open = true;
+  const qrow = [...ourMeals.querySelectorAll(".rowx")].find(r => r.querySelector(".quick-rate .seg"));
+  const qname = qrow.querySelector(".name").firstChild.textContent;
+  click([...qrow.querySelectorAll(".seg button")].find(b => b.textContent === "Hard")); await sleep(600);
+  click(qrow.querySelectorAll(".stars button")[3]); await sleep(600);
+  const qmeal = (await api("/meals")).meals.find(m => m.name === qname);
+  check(qmeal.effort === "hard" && qmeal.likes === 4 && !/Edit meal/.test(sheet()),
+    `the list sets difficulty and stars in one tap each (${qname}: ${qmeal.effort}, ${qmeal.likes} stars) without opening the meal`);
+  check(qrow.querySelector('.seg button[aria-pressed="true"]').textContent === "Hard" && qrow.querySelectorAll('.stars button[aria-pressed="true"]').length === 4, "and the row shows it");
   check(/Planning rules \(0\)/.test(sheet()) && /Just tell Ollie/.test(sheet()), "Meals & family has Planning rules, with how to add one");
   click($("#sheet .sheet-x")); await sleep(300);
   const rule = await api("/plan-rules", { method: "POST", body: JSON.stringify({ text: "Sundays: 4 or 5 stars, hard to make", days: [6], min_stars: 4, effort: ["hard"] }) });

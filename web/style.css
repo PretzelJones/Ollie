@@ -375,3 +375,16 @@ button.linkish.week-back { display: block; margin: 4px auto 0; font-size: .9rem;
 .sheet-foot { position: sticky; bottom: -18px; margin: 16px -18px -18px; padding: 12px 18px 16px; background: var(--card); border-top: 1px solid var(--line);
   border-radius: 0 0 20px 20px; text-align: center; }
 .sheet-foot .sub { display: block; margin-top: 6px; }
+
+/* Easy / Medium / Hard and five stars on each meal in the Meals & family list. */
+.quick-rate { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin-top: 6px; }
+.quick-rate button { min-height: 40px; white-space: nowrap; }
+.quick-rate .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 999px; overflow: hidden; }
+.quick-rate .seg button { flex: none; min-height: 38px; border: 0; border-radius: 0; background: var(--card); color: var(--muted); padding: 2px 12px; font-size: .85rem; }
+.quick-rate .seg button + button { border-left: 1px solid var(--line); }
+.quick-rate .seg button[aria-pressed="true"] { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.quick-rate .stars { display: inline-flex; align-items: center; }
+.quick-rate .stars button { border: 0; background: none; padding: 0 2px; min-width: 34px; min-height: 40px; font-size: 1.35rem; line-height: 1; color: var(--line); }
+.quick-rate .stars button[aria-pressed="true"] { color: #e0a526; }
+.quick-rate .stars .sub { margin-left: 6px; }
+#sheet .quick-rate .stars .sub { white-space: nowrap; }
