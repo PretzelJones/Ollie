@@ -78,14 +78,18 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   await sleep(300);
   click([...w.document.querySelectorAll("#view .dayrow")][1]); await waitFor(() => /Sides/.test(sheet()));
   check(/Sides/.test(sheet()) && !/We made it/.test(sheet()), "the day sheet shows Sides");
-  check(!btn("Done", $("#sheet")) && $("#sheet .sheet-x")?.getAttribute("aria-label") === "Close", "the day sheet closes with a ✕, not a 'Done' that sounds like 'made'");
+  check(btn("Done", $("#sheet .sheet-foot")) && /saved as you make them/.test($("#sheet .sheet-foot").textContent) && $("#sheet .sheet-x")?.getAttribute("aria-label") === "Close", "the day sheet ends with a Done that says changes are already saved, and keeps its ✕");
   const planBefore = JSON.stringify((await api("/plan?days=" + days.join(","))).days.map(d => [d.plan && d.plan.title, d.made]));
   $("#sheet").dispatchEvent(new w.MouseEvent("click", { bubbles: true, clientX: 5, clientY: 5 })); await sleep(500);   // the dimmed background
   check(!$("#sheet").hasAttribute("open") && JSON.stringify((await api("/plan?days=" + days.join(","))).days.map(d => [d.plan && d.plan.title, d.made])) === planBefore,
     "tapping outside closes it and changes nothing");
   $("#sheet").replaceChildren(); await sleep(300);     // the closed sheet still holds its rows: wait for the new ones
   click([...w.document.querySelectorAll("#view .dayrow")][1]); await waitFor(() => /Sides/.test(sheet()));
-  click(btn("More sides…")); await waitFor(() => /Other ideas/.test(sheet()));
+  click(btn("Done", $("#sheet .sheet-foot"))); await sleep(500);
+  check(!$("#sheet").hasAttribute("open") && JSON.stringify((await api("/plan?days=" + days.join(","))).days.map(d => [d.plan && d.plan.title, d.made])) === planBefore, "Done closes the night and changes nothing");
+  $("#sheet").replaceChildren(); await sleep(300);
+  click([...w.document.querySelectorAll("#view .dayrow")][1]); await waitFor(() => /Sides/.test(sheet()));
+  click(btn("More sides…"); await waitFor(() => /Other ideas/.test(sheet()));
   check(/Other ideas/.test(sheet()) && /Mashed potatoes/.test(sheet()) && /Search or type a side/.test($("#sheet input").placeholder), "the side picker offers other ideas");
   $("#sheet").removeAttribute("open");
 

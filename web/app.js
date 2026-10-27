@@ -940,7 +940,8 @@ async function daySheet(d, W, days, i, go) {
     fill(sheet, head, h("p", { class: "sub wrap", style: "margin:2px 0 12px" }, "Nothing planned yet."),
       ollieArea,
       h("div", { class: "sec-title", style: "margin-top:16px" }, "Or choose it yourself"),
-      mealPicker(meals, setMeal));
+      mealPicker(meals, setMeal),
+      sheetFoot("Cancel", "Nothing is planned yet", close));
   } else {
     const takeout = p.kind === "takeout";
     const m = meals.find(x => x.id === p.meal_id);
@@ -971,10 +972,15 @@ async function daySheet(d, W, days, i, go) {
       h("button", { class: "linkish danger-link", onclick: async () => {
         if (!confirm(`Take ${p.title} off ${dayName(d.day, i)}?`)) return;
         try { await api(`/plan/${d.day}`, { method: "DELETE" }); toast("Cleared"); again({ ...d, plan: null, sides: [], have: [], missing: [], swaps: [] }); } catch (e) { toast(e.message); } } },
-        "Clear this night"));
+        "Clear this night"),
+      sheetFoot("Done", "Changes are saved as you make them", close));
   }
   if (!sheet.open) { sheet.showModal(); sheet.addEventListener("close", () => { if (state.tab === "dinner") renderDinner(); }, { once: true }); }
 }
+
+/* The bar at the bottom of the night's sheet, always in reach: a clear way out (changes are already saved). */
+const sheetFoot = (label, note, onclick) => h("div", { class: "sheet-foot" },
+  h("button", { class: label === "Done" ? "primary" : "", style: "width:100%", onclick }, label), h("span", { class: "sub" }, note));
 
 /* "Choose from our meals": the searchable list in its own sheet, back to the night when one is picked. */
 function pickSheet(d, W, days, i, go, meals) {

@@ -192,7 +192,9 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
   const wk = (await api("/plan?days=" + nextDaysNode(7).join(","))).days;
   const homeIdx = wk.findIndex((d, i) => i > 0 && d.plan && homeIds.has(d.plan.meal_id));
   $("#sheet").replaceChildren();                      // the last sheet's rows are still in the closed dialog: don't click those
-  click(dayRows[homeIdx]); await waitFor(() => /Sides/.test(sheetText()));
+  const freshRow = () => [...w.document.querySelectorAll("#view .dayrow")][homeIdx];      // the rows were redrawn since dayRows was taken
+  await waitFor(() => freshRow() && freshRow().textContent.includes(wk[homeIdx].plan.title));
+  click(freshRow()); await waitFor(() => /Sides/.test(sheetText()));
   const chipsOf = () => [...w.document.querySelectorAll("#sheet .side-ideas button")];
   check(!$("#sheet .side-row") && chipsOf().length >= 3 && /learns what goes with/.test(sheetText()) && !!sbtn("More sides…"),
     `a dinner has no side until Ollie learns one, just ideas (${chipsOf().map(c => c.textContent).join(", ")})`);
