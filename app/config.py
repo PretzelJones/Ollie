@@ -47,9 +47,11 @@ class Settings:
     dinner_model: str = field(default_factory=lambda: os.environ.get("MEALS_DINNER_MODEL", "claude-haiku-5-5"))
     dinner_timeout: int = field(default_factory=lambda: _int("MEALS_DINNER_TIMEOUT", 45))
     daily_dinner_cap: int = field(default_factory=lambda: _int("MEALS_DAILY_DINNER_CAP", 60))
-    # Chat: light model by default, no daily cap (0 = none). The chat is the only place the AI sees free text from the family.
-    chat_model: str = field(default_factory=lambda: os.environ.get("MEALS_CHAT_MODEL", "claude-haiku-5-5"))
-    chat_timeout: int = field(default_factory=lambda: _int("MEALS_CHAT_TIMEOUT", 70))
+    # Chat: Sonnet at medium effort (it reads the family's rules and plan and proposes the changes), no daily cap (0 = none).
+    # The chat is the only place the AI sees free text from the family.
+    chat_model: str = field(default_factory=lambda: os.environ.get("MEALS_CHAT_MODEL", "claude-sonnet-5-5"))
+    chat_effort: str = field(default_factory=lambda: os.environ.get("MEALS_CHAT_EFFORT", "medium"))
+    chat_timeout: int = field(default_factory=lambda: _int("MEALS_CHAT_TIMEOUT", 110))
     daily_chat_cap: int = field(default_factory=lambda: _int("MEALS_DAILY_CHAT_CAP", 0))
     # Weekly ads (deals) are looked up for this ZIP code.
     zip_code: str = field(default_factory=lambda: os.environ.get("MEALS_ZIP", "21114"))

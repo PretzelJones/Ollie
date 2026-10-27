@@ -569,7 +569,7 @@ class ClaudeChat:
         s = self.settings
         with tempfile.TemporaryDirectory(prefix="meals-chat-") as d:
             reply = run_claude(s, prompt, cwd=d, model=s.chat_model, tools="", system_prompt=system_prompt(s.assistant_name), max_turns=2,
-                               effort="low", timeout=s.chat_timeout, runner=self.runner, environ=self.environ)
+                               effort=s.chat_effort, timeout=s.chat_timeout, runner=self.runner, environ=self.environ)
         text, actions = parse_reply(reply.text)
         return text, actions, {"model": s.chat_model, "input_tokens": reply.input_tokens, "output_tokens": reply.output_tokens}
 

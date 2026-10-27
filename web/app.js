@@ -1411,7 +1411,7 @@ async function sendChat(text, context = null) {
   chat[key].push({ id: -1, role: "user", author, text, actions: [], created_at: new Date().toISOString() });
   chat.waiting = true; chat.error = null; chatRedraw();
   try {
-    const r = await api("/chat", { method: "POST", body: { text, author, context }, timeout: 90000 });
+    const r = await api("/chat", { method: "POST", body: { text, author, context }, timeout: 130000 });
     chat[key] = chat[key].filter(m => m.id !== -1).concat(r.reply ? [r.message, r.reply] : [r.message]);
     chat.error = r.error;
   } catch (e) { chat[key] = chat[key].filter(m => m.id !== -1); chat.error = e.message; chat.draft = text; }
