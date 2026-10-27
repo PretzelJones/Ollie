@@ -1458,7 +1458,7 @@ async function renderChat(reload = true) {
   }
   if (chat.owner !== savedWho()) { chat.messages = chat.addMessages = null; chat.owner = savedWho(); chat.selected = null; }
   if (!chat.messages || (reload && !chat.waiting)) {
-    try { chat.messages = (await api(chatPath())).messages; } catch (e) { fill(view, h("p", {}, e.message)); return; }
+    try { const r = await api(chatPath()); chat.messages = r.messages; chat.canChange = r.can_change !== false; } catch (e) { fill(view, h("p", {}, e.message)); return; }
   }
   const box = h("textarea", { rows: 2, placeholder: state.pantry ? "Ask anything about food, the pantry or the list" : "Ask anything about dinner or the list", "aria-label": "Message", enterkeyhint: "send",
     onkeydown: ev => { if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); go(); } } });
@@ -1468,7 +1468,8 @@ async function renderChat(reload = true) {
   const today = new Date().toDateString();
   const old = m => m.id > 0 && new Date(m.created_at).toDateString() !== today && !(m.actions && m.actions.length);
   const earlier = chat.messages.filter(old), recent = chat.messages.filter(m => !old(m));
-  const ideas = state.pantry ? ["What can we make tonight?", "What's running low?", "Plan the rest of the week"]
+  const ideas = !chat.canChange ? ["What's for dinner tonight?", "What's planned this week?", "We're out of snacks"]
+    : state.pantry ? ["What can we make tonight?", "What's running low?", "Plan the rest of the week"]
     : ["What can we make tonight?", "We have extra ground beef", "Plan the rest of the week"];
   // The messages scroll in their own box between the title (with Clear) and the message box, so a long chat never
   // pushes Clear out of reach. Stay at the bottom when new messages come in; otherwise keep the place (tapping one).
@@ -1479,6 +1480,7 @@ async function renderChat(reload = true) {
         if (!confirm("Clear your whole chat? Everyone else's stays.")) return;
         try { await api(chatPath(), { method: "DELETE" }); chat.messages = []; renderChat(); } catch (e) { toast(e.message); } } }, "Clear") : null),
     whoChip(() => renderChat(), "Chatting as"),
+    chat.canChange ? null : h("p", { class: "muted", style: "font-size:.85rem;margin:-4px 0 8px" }, `You can ask ${assistant.name} questions and add things to the board.`),
     h("div", { class: "chatscroll" },
       earlier.length ? h("details", { class: "earlier" }, h("summary", {}, `Earlier (${earlier.length})`), h("div", { class: "chatlog" }, earlier.map(m => bubble(m)))) : null,
       recent.length ? h("p", { class: "muted", style: "font-size:.85rem;margin:0" }, "Press and hold a message to clear it.")

@@ -1089,7 +1089,7 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @app.get("/v1/chat", dependencies=api)
     @synced
     def chat_history(thread: str = "main", who: str | None = None, c=Depends(conn_dep)):
-        return {"messages": core.chat_list(c, thread=thread, owner=who)}
+        return {"messages": core.chat_list(c, thread=thread, owner=who), "can_change": chatmod.can_change(c, who)}
 
     @app.delete("/v1/chat", dependencies=api)
     @synced
@@ -1119,8 +1119,9 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
             history = core.chat_list(conn, limit=12, thread=thread, owner=body.author)       # only this person's conversation
             mine = core.chat_add(conn, role="user", text=body.text, author=body.author, thread=thread)
             capped = settings.daily_chat_cap > 0 and core.calls_today(conn, "chat") >= settings.daily_chat_cap
+            ask_only = not chatmod.can_change(conn, mine["author"])           # only Sean and Elizabeth change things by chat
             prompt = None if capped else chatmod.build_prompt(conn, history, mine["text"], mine["author"], settings.assistant_name,
-                                                               context="add" if body.context == "add" else None)
+                                                               context="add" if body.context == "add" else None, ask_only=ask_only)
         if capped:
             return {"message": mine, "reply": None, "error": "That's all the chat with Ollie for today."}
         try:
@@ -1131,7 +1132,7 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
         with lock:
             core.log_usage(conn, feature="chat", model=usage["model"], input_tokens=usage["input_tokens"],
                            output_tokens=usage["output_tokens"], est_cost=0.0)
-            reply = core.chat_add(conn, role="assistant", text=text or "…", actions=chatmod.resolve_actions(conn, raw), thread=thread,
+            reply = core.chat_add(conn, role="assistant", text=text or "…", actions=chatmod.resolve_actions(conn, raw, ask_only=ask_only), thread=thread,
                                  reply_to=mine["id"], owner=mine["author"])
         return {"message": mine, "reply": reply, "error": None}
 

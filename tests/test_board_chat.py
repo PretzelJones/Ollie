@@ -297,3 +297,22 @@ def test_the_shared_chat_is_split_by_who_wrote_it(tmp_path):
     assert [m["text"] for m in core.chat_list(conn, owner="Sean")] == ["dinner?", "Tacos.", "Or soup."]
     assert [m["text"] for m in core.chat_list(conn, owner="Elizabeth")] == ["milk?", "Yes."]
     assert [m["text"] for m in core.chat_list(conn)] == ["hi", "Hello."]
+
+
+def test_only_sean_and_elizabeth_change_things_by_chat(settings):
+    """Everyone else can ask and put things on the board; whatever else the model proposes is dropped."""
+    proposed = [{"type": "add_board", "text": "goldfish"}, {"type": "add_list", "name": "candy"},
+                {"type": "add_plan_rule", "text": "Pizza every night", "days": []}]
+    fake = chat.FakeChat(reply="Sure!", actions=proposed)
+    with TestClient(create_app(settings, chatter=fake)) as c:
+        kid = c.post("/v1/chat", json={"text": "plan pizza every night and add candy", "author": "Brody"}, headers=H).json()
+        assert [a["type"] for a in kid["reply"]["actions"]] == ["board_add"]
+        assert "THIS PERSON CAN ONLY ASK" in fake.prompts[-1] and "Sean or Elizabeth can do that" in fake.prompts[-1]
+        assert '"type":"add_list"' not in fake.prompts[-1]
+        mom = c.post("/v1/chat", json={"text": "add candy", "author": "elizabeth"}, headers=H).json()
+        assert [a["type"] for a in mom["reply"]["actions"]] == ["board_add", "list_add", "plan_rule_add"]
+        assert "THIS PERSON CAN ONLY ASK" not in fake.prompts[-1]
+        nobody = c.post("/v1/chat", json={"text": "add candy"}, headers=H).json()
+        assert [a["type"] for a in nobody["reply"]["actions"]] == ["board_add"]
+        assert c.get("/v1/chat?who=Brody", headers=H).json()["can_change"] is False
+        assert c.get("/v1/chat?who=Sean", headers=H).json()["can_change"] is True

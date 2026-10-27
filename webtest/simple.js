@@ -154,6 +154,8 @@ const bad = t => /\[object|\bnull\b|\bundefined\b|NaN/.test(t);
 
   tab("chat"); await sleep(1200);
   check(/Ask about dinner, the plan or the list/.test(view()) || /dinner or the list/.test($("#view textarea").placeholder), "the chat talks about dinner and the list, not the pantry");
+  check(/Chatting as Emma/.test(view()) && /You can ask Ollie questions and add things to the board/.test(view()) && /What's for dinner tonight/.test(view()) && !/Plan the rest of the week/.test(view()),
+    "a kid's chat says it can ask and add to the board, with suggestions to match");
   const scroller = $("#view .chatscroll");
   check(scroller && scroller.querySelector(".chatlog") && !scroller.contains($("#view h1")) && !scroller.contains($("#view .composer")),
     "chat messages scroll in their own box, between the title and the message box");

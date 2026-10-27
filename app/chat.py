@@ -30,6 +30,29 @@ def system_prompt(name: str) -> str:
 
 HOME_TZ = ZoneInfo("America/New_York")
 
+# Who may change things through the chat (plans, rules, the list, meals...). Everyone else can ask questions and put
+# things on the needs board, nothing more. Kept in app_settings.chat_editors; names match the "Chatting as" name.
+EDITORS = ["Sean", "Elizabeth"]
+ASK_ONLY = {"add_board"}
+
+
+def editors(conn) -> list[str]:
+    return plan.get_setting(conn, "chat_editors", EDITORS)
+
+
+def can_change(conn, author: str | None) -> bool:
+    return bool(author) and author.strip().lower() in {e.lower() for e in editors(conn)}
+
+
+def ask_only_format(conn) -> str:
+    grown = " or ".join(editors(conn)) or "a grown-up"
+    return ('Reply as {"reply": str, "actions": [...]}. "actions" is usually empty. THIS PERSON CAN ONLY ASK: answer '
+            "questions (what's for dinner, what's planned, what's on the list) and put things on the needs board. They "
+            "can't change the plan, the list, meals, rules or anything else; if they ask to, say kindly that "
+            f"{grown} can do that, and offer to put it on the board if it's something the family needs. The only "
+            "action you may propose:\n"
+            '  {"type":"add_board","text":str}  put something on the needs board (the kids\' tablet; it also goes on the list)\n')
+
 FORMAT = (
     'Reply as {"reply": str, "actions": [...]}. "actions" is usually empty. Propose an action only when the person asked for '
     "that change or it is the obvious next step, at most 6. When someone tells you a lasting fact about the family "
@@ -125,7 +148,8 @@ def _items_text(items: list[dict], extra=lambda i: "") -> str:
     return "\n".join(f"- {loc}: " + "; ".join(v) for loc, v in sorted(by_loc.items()))
 
 
-def build_prompt(conn, history: list[dict], text: str, author: str | None, name: str = "Ollie", context: str | None = None) -> str:
+def build_prompt(conn, history: list[dict], text: str, author: str | None, name: str = "Ollie", context: str | None = None,
+                 ask_only: bool = False) -> str:
     board = core.board_list(conn, done_limit=0)["open"]
     meals = core.list_family_meals(conn)
     recent = core.recent_cooked(conn, 14)
@@ -198,6 +222,7 @@ def build_prompt(conn, history: list[dict], text: str, author: str | None, name:
         who = name if m["role"] == "assistant" else (m.get("author") or "Family")
         lines.append(f"{who}: {m['text'][:600]}")
     lines += [f"{author or 'Family'} (new message): {text}", "",
+              ask_only_format(conn) if ask_only else
               FORMAT + (PANTRY_FORMAT if tracked else KITCHEN_FORMAT) + REST_FORMAT + (ADD_FORMAT if context == "add" and tracked else "")]
     return "\n".join(lines)
 
@@ -235,14 +260,17 @@ PANTRY_ACTIONS = {"add_item", "edit_item", "mark_used", "remove_item", "restore_
                   "keep_pending", "move_pending", "add_pending"}
 
 
-def resolve_actions(conn, raw) -> list[dict]:
+def resolve_actions(conn, raw, ask_only: bool = False) -> list[dict]:
     """Turn the model's proposals into buttons the app runs through the normal API, each checked against what really
-    exists (ids, dates). Anything odd is dropped. Buttons that take something away carry a `confirm` question."""
+    exists (ids, dates). Anything odd is dropped. Buttons that take something away carry a `confirm` question.
+    ask_only: someone who can only ask gets nothing but "add to the board", whatever the model proposed."""
     out, tracked = [], plan.tracking(conn)
     for a in raw if isinstance(raw, list) else []:
         if not isinstance(a, dict):
             continue
         kind = a.get("type")
+        if ask_only and kind not in ASK_ONLY:
+            continue
         if not tracked and kind in PANTRY_ACTIONS:
             continue                                     # no pantry list: nothing to add to or take out of
         if kind in ("use_up", "always_have", "not_always") and _text(a.get("name"), 60):
