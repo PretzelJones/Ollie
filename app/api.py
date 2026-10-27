@@ -133,6 +133,12 @@ class NewPlanRule(BaseModel):
     months: list[int] = []
 
 
+class FixedNight(BaseModel):
+    title: str
+    options: list[str] = []
+    kind: str = "takeout"
+
+
 class DaySwap(BaseModel):
     person: str
     instead: str
@@ -642,6 +648,18 @@ def create_app(settings: Settings | None = None, backend: vision.VisionBackend |
     @synced
     def new_plan_rule(body: NewPlanRule, c=Depends(conn_dep)):
         return plan.add_plan_rule(c, **body.model_dump())
+
+    @app.put("/v1/plan-fixed/{weekday}", dependencies=api)
+    @synced
+    def set_fixed_night(weekday: int, body: FixedNight, c=Depends(conn_dep)):
+        return plan.set_fixed_day(c, weekday, body.title, body.options, body.kind)
+
+    @app.delete("/v1/plan-fixed/{weekday}", dependencies=api)
+    @synced
+    def clear_fixed_night(weekday: int, c=Depends(conn_dep)):
+        if not plan.clear_fixed_day(c, weekday):
+            raise HTTPException(404, "that night isn't fixed")
+        return {"ok": True}
 
     @app.delete("/v1/plan-rules/{rule_id}", dependencies=api)
     @synced

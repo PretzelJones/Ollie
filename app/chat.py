@@ -123,7 +123,12 @@ REST_FORMAT = (
     "meal's name must contain (one of) or must not contain, and months (1 = January) the rule is only in force in (no grilled "
     "meals October through March = not_words ['grill'], months [10,11,12,1,2,3]; empty = all year). Leave a field out if the rule doesn't say it. Propose it whenever "
     "they describe how dinners should usually be planned\n"
-    '  {"type":"remove_plan_rule","id":N}  drop a planning rule'
+    '  {"type":"remove_plan_rule","id":N}  drop a planning rule\n'
+    '  {"type":"set_fixed_night","weekday":"Monday".."Sunday","title":str,"options":[str],"kind":"takeout|meal"}  a FIXED night: '
+    "the same dinner every week on that day, set without planning rules (pizza night, taco Tuesday). Use this, NOT a planning "
+    "rule, for \"every Friday is X\" or when a fixed night should change. title = what the plan shows (\"Pizza Friday!\"); options = "
+    "places or dinners that take turns on that night (empty = always just the title); replaces what that day had\n"
+    '  {"type":"clear_fixed_night","weekday":"Monday".."Sunday"}  that day is planned like any other again'
 )
 
 ADD_FORMAT = (
@@ -206,6 +211,9 @@ def build_prompt(conn, history: list[dict], text: str, author: str | None, name:
                                       f"{' -> ' + r['swap_text'] if r['swap_text'] else ' (nothing decided)'} [id {r['id']}]" for r in rules) or "none"),
         "PLANNING RULES (Ollie follows these whenever it plans): "
         + ("; ".join(f"{r['text']} [id {r['id']}]" for r in plan.list_plan_rules(conn)) or "none"),
+        "FIXED NIGHTS (set by the app, NOT by planning rules: planning rules never change these nights): "
+        + ("; ".join(f"{core.WEEKDAYS[int(k)]}: {f['title']}" + (f" (taking turns: {', '.join(f['options'])})" if f.get("options") else "")
+                     for k, f in sorted(plan.fixed_days(conn).items())) or "none"),
         "DINNER PLAN (next 7 days): " + "; ".join(day_line(d) for d in week),
         "COOKED RECENTLY: " + ("; ".join(f"{r['name']} ({r['cooked_at'][:10]})" for r in recent) or "nothing logged"),
     ]
@@ -458,6 +466,17 @@ def resolve_actions(conn, raw, ask_only: bool = False) -> list[dict]:
             if r["min_stars"] not in (1, 2, 3, 4, 5):
                 r["min_stars"] = None
             out.append({"type": "plan_rule_add", "rule": r, "label": f"Save rule: {r['text']}"})
+        elif kind == "set_fixed_night" and _text(a.get("title"), 60) and str(a.get("weekday")).capitalize() in core.WEEKDAYS:
+            wd = core.WEEKDAYS.index(str(a["weekday"]).capitalize())
+            opts = [x for x in (_text(o, 40) for o in a["options"] if isinstance(o, str)) if x][:8] if isinstance(a.get("options"), list) else []
+            kind_ = "meal" if a.get("kind") == "meal" else "takeout"
+            out.append({"type": "fixed_set", "weekday": wd, "title": _text(a["title"], 60), "options": opts, "kind": kind_,
+                        "label": f"Make {core.WEEKDAYS[wd]} “{_text(a['title'], 60)}” every week"})
+        elif kind == "clear_fixed_night" and str(a.get("weekday")).capitalize() in core.WEEKDAYS:
+            wd = core.WEEKDAYS.index(str(a["weekday"]).capitalize())
+            if str(wd) in plan.fixed_days(conn):
+                out.append({"type": "fixed_clear", "weekday": wd, "label": f"Plan {core.WEEKDAYS[wd]} like any other night",
+                            "confirm": f"Stop having {plan.fixed_days(conn)[str(wd)]['title']} every {core.WEEKDAYS[wd]}?"})
         elif kind == "remove_plan_rule":
             r = next((r for r in plan.list_plan_rules(conn) if r["id"] == _int(a.get("id"))), None)
             if r:

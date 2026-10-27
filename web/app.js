@@ -1311,6 +1311,8 @@ async function runAction(m, n) {
     side_usual: () => post(`/meals/${a.meal_id}/usual-sides`, { name: a.name }),
     side_not_usual: () => api(`/meals/${a.meal_id}/usual-sides?name=${encodeURIComponent(a.name)}`, { method: "DELETE" }),
     plan_rule_remove: () => api(`/plan-rules/${a.id}`, { method: "DELETE" }),
+    fixed_set: () => api(`/plan-fixed/${a.weekday}`, { method: "PUT", body: { title: a.title, options: a.options, kind: a.kind } }),
+    fixed_clear: () => api(`/plan-fixed/${a.weekday}`, { method: "DELETE" }),
     meal_add: () => post("/meals", { name: a.name, kind: a.kind, ingredients: a.ingredients }),
     meal_edit: () => api(`/meals/${a.meal_id}`, { method: "PATCH", body: a.changes }),
     meal_remove: () => api(`/meals/${a.meal_id}`, { method: "DELETE" }),

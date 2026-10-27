@@ -169,6 +169,26 @@ def fixed_days(conn) -> dict:
     return get_setting(conn, "plan_fixed", DEFAULT_FIXED)
 
 
+def set_fixed_day(conn, weekday: int, title: str, options=(), kind: str = "takeout") -> dict:
+    """A fixed night ("Pizza Friday!"): planned without the AI and without the planning rules. With options (a few takeout
+    places) they take turns; with none the night is just the title."""
+    title = " ".join((title or "").split())[:60]
+    if not title or not isinstance(weekday, int) or not 0 <= weekday <= 6:
+        raise core.PantryError("say which day and what it is")
+    opts = [o for o in dict.fromkeys(" ".join(str(x).split())[:40] for x in options or ()) if o][:8]
+    fixed = dict(fixed_days(conn))
+    fixed[str(weekday)] = {"title": title, "kind": "takeout" if kind == "takeout" else "meal", "options": opts}
+    set_setting(conn, "plan_fixed", fixed)
+    return fixed[str(weekday)]
+
+
+def clear_fixed_day(conn, weekday: int) -> bool:
+    fixed = dict(fixed_days(conn))
+    gone = fixed.pop(str(weekday), None) is not None
+    set_setting(conn, "plan_fixed", fixed)
+    return gone
+
+
 # --------------------------------------------------------- people, rules
 
 def list_people(conn) -> list[dict]:
@@ -256,6 +276,9 @@ def add_plan_rule(conn, *, text: str, days=(), min_stars: int | None = None, eff
     if not text:
         raise core.PantryError("say what the rule is")
     rules = list_plan_rules(conn)
+    same = next((x for x in rules if x["text"].lower() == text.lower()), None)       # saying it twice doesn't add it twice
+    if same:
+        return same
     r = {"id": max((x["id"] for x in rules), default=0) + 1, "text": text,
          "days": sorted({d for d in days or () if isinstance(d, int) and 0 <= d <= 6}),
          "min_stars": min_stars if isinstance(min_stars, int) and 1 <= min_stars <= 5 else None,
@@ -1460,7 +1483,8 @@ def choose(conn, days: list[str], todo: list[str], planner=None, avoid: list[str
         if f:
             opts = [o for o in f.get("options") or [] if o.lower() not in avoid_set] or f.get("options")
             title = _fixed_pick(conn, opts) if opts else f["title"]
-            out[d] = {"title": title, "meal_id": None, "kind": f.get("kind", "takeout"), "why": f["title"]}
+            out[d] = {"title": title, "meal_id": None, "kind": f.get("kind", "takeout"),
+                      "why": f["title"] if opts else ""}
             keep[d] = title
             taken[d] = meal_style(title, why=f["title"])
         else:

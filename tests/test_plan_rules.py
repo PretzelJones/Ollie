@@ -149,3 +149,49 @@ def test_chat_can_set_a_rule_for_some_months(conn):
     out = chat.resolve_actions(conn, raw)
     assert out[0]["rule"]["months"] == [1, 2, 3, 10, 11, 12] and out[0]["rule"]["not_words"] == ["grill"]
     assert '"months"' in chat.build_prompt(conn, [], "no grilling in winter", "Sean")
+
+
+FRIDAY = WEEK[4]
+
+
+def test_a_fixed_night_can_just_be_pizza_friday(conn):
+    assert plan.fixed_days(conn)["4"]["options"]                                   # out of the box: Marco's, Papa John's, Ledo's take turns
+    plan.set_fixed_day(conn, 4, "Pizza Friday!", [])
+    plan.generate(conn, WEEK, WEEK)
+    row = plan._row(conn, FRIDAY)
+    assert row["title"] == "Pizza Friday!" and row["kind"] == "takeout" and not row["why"]
+    assert plan.clear_fixed_day(conn, 4) and not plan.clear_fixed_day(conn, 4)
+    plan.generate(conn, WEEK, [FRIDAY])
+    assert plan._row(conn, FRIDAY)["title"] != "Pizza Friday!" and plan._row(conn, FRIDAY)["kind"] == "meal"          # planned like any other night
+    with pytest.raises(core.PantryError):
+        plan.set_fixed_day(conn, 7, "x")
+
+
+def test_a_planning_rule_does_not_change_a_fixed_night_so_the_chat_is_told_so(conn):
+    plan.add_plan_rule(conn, text="Pizza Friday", days=[4], words=["pizza"])
+    plan.generate(conn, WEEK, [FRIDAY])
+    assert plan._row(conn, FRIDAY)["title"] in plan.fixed_days(conn)["4"]["options"]             # still a brand: rules don't reach fixed nights
+    p = chat.build_prompt(conn, [], "make Friday just pizza", "Sean")
+    assert "FIXED NIGHTS" in p and "Friday: Pizza night (taking turns: Marco's, Papa John's, Ledo's)" in p and '"type":"set_fixed_night"' in p
+
+
+def test_saying_a_rule_twice_saves_it_once(conn):
+    a = plan.add_plan_rule(conn, text="Pizza Friday", days=[4], words=["pizza"])
+    assert plan.add_plan_rule(conn, text="pizza friday", days=[4])["id"] == a["id"] and len(plan.list_plan_rules(conn)) == 1
+
+
+def test_chat_sets_and_clears_a_fixed_night(conn):
+    out = chat.resolve_actions(conn, [{"type": "set_fixed_night", "weekday": "friday", "title": "Pizza Friday!", "options": []},
+                                      {"type": "set_fixed_night", "weekday": "someday", "title": "x"},
+                                      {"type": "clear_fixed_night", "weekday": "Tuesday"}])            # Tuesday isn't fixed: dropped
+    assert [a["type"] for a in out] == ["fixed_set"] and out[0]["weekday"] == 4 and out[0]["title"] == "Pizza Friday!"
+    out = chat.resolve_actions(conn, [{"type": "clear_fixed_night", "weekday": "Friday"}])
+    assert out[0]["type"] == "fixed_clear" and out[0]["confirm"]
+
+
+def test_fixed_night_api(client):
+    from tests.conftest import H
+    r = client.put("/v1/plan-fixed/4", json={"title": "Pizza Friday!"}, headers=H)
+    assert r.status_code == 200 and r.json() == {"title": "Pizza Friday!", "kind": "takeout", "options": []}
+    assert client.delete("/v1/plan-fixed/4", headers=H).status_code == 200
+    assert client.delete("/v1/plan-fixed/4", headers=H).status_code == 404
