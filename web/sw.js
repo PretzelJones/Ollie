@@ -1,6 +1,6 @@
 // Keeps the app shell available if the server is briefly unreachable. Data calls are never cached.
 // Also shows the evening dinner reminder (Web Push) and opens the check-in when it's tapped.
-const CACHE = "pantry-shell-v3";
+const CACHE = "pantry-shell-v4";
 const SHELL = ["./", "index.html", "style.css", "themes.css", "app.js", "manifest.webmanifest", "icon-192.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener("activate", e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
